@@ -136,6 +136,24 @@ struct csr_func {
 #define INSN_MATCH_SINVAL_VMA	0x16000073
 #define INSN_MATCH_SFENCE_W_INVAL	0x18000073
 #define INSN_MATCH_SFENCE_INVAL_IR	0x18100073
+#define KVM_RISCV_MSTATUS_TSR	BIT(22)
+#define KVM_RISCV_CSR_USTATUS	0x000
+#define KVM_RISCV_CSR_UIE	0x004
+#define KVM_RISCV_CSR_UTVEC	0x005
+#define KVM_RISCV_CSR_USCRATCH	0x040
+#define KVM_RISCV_CSR_UEPC	0x041
+#define KVM_RISCV_CSR_UCAUSE	0x042
+#define KVM_RISCV_CSR_UTVAL	0x043
+#define KVM_RISCV_CSR_UIP	0x044
+#define KVM_RISCV_CSR_JVT	0x017
+#define KVM_RISCV_CSR_SEDELEG	0x102
+#define KVM_RISCV_CSR_SCONTEXT	0x5a8
+#define KVM_RISCV_CSR_SMODE_ABSENT_99F	0x99f
+#define KVM_RISCV_CSR_SMODE_ABSENT_9B3	0x9b3
+#define KVM_RISCV_CSR_PRIV_U	0
+#define KVM_RISCV_CSR_PRIV_S	1
+#define KVM_RISCV_CSR_PRIV_H	2
+#define KVM_RISCV_CSR_PRIV_M	3
 
 static int mret_insn(struct kvm_vcpu *vcpu, struct kvm_run *run, ulong insn)
 {
@@ -144,9 +162,12 @@ static int mret_insn(struct kvm_vcpu *vcpu, struct kvm_run *run, ulong insn)
 
 static int sret_insn(struct kvm_vcpu *vcpu, struct kvm_run *run, ulong insn)
 {
-	if (vcpu->kvm->arch.m_mode && !vcpu->arch.mmode.active &&
-	    !(vcpu->arch.guest_context.sstatus & SR_SPP))
-		return truly_illegal_insn(vcpu, run, insn);
+	if (vcpu->kvm->arch.m_mode && !vcpu->arch.mmode.active) {
+		if (!(vcpu->arch.guest_context.sstatus & SR_SPP))
+			return truly_illegal_insn(vcpu, run, insn);
+		if (vcpu->arch.mmode.mstatus & KVM_RISCV_MSTATUS_TSR)
+			return truly_illegal_insn(vcpu, run, insn);
+	}
 
 	return kvm_riscv_vcpu_hmode_sret(vcpu);
 }
@@ -203,6 +224,212 @@ static const struct csr_func csr_funcs[] = {
 	{ .base = CSR_SEED, .count = 1, .func = seed_csr_rmw },
 };
 
+static bool csr_is_read_only(unsigned int csr_num)
+{
+	return ((csr_num >> 10) & 0x3) == 0x3;
+}
+
+static int csr_readonly_access_trap(unsigned int csr_num, bool write)
+{
+	if (write && csr_is_read_only(csr_num))
+		return KVM_INSN_ILLEGAL_TRAP;
+
+	return 0;
+}
+
+static unsigned int csr_required_privilege(unsigned int csr_num)
+{
+	return (csr_num >> 8) & 0x3;
+}
+
+static unsigned int csr_effective_privilege(struct kvm_vcpu *vcpu)
+{
+	if (vcpu->kvm->arch.m_mode && vcpu->arch.mmode.active)
+		return KVM_RISCV_CSR_PRIV_M;
+
+	if (vcpu->arch.guest_context.sstatus & SR_SPP) {
+		/*
+		 * Non-virtual HS-mode can access hypervisor CSRs.  This mirrors
+		 * QEMU's CSR privilege check which raises effective S privilege
+		 * by one when RVH is present and virt_enabled is false.
+		 */
+		if (vcpu->kvm->arch.nested &&
+		    !kvm_riscv_vcpu_hmode_active(vcpu))
+			return KVM_RISCV_CSR_PRIV_H;
+		return KVM_RISCV_CSR_PRIV_S;
+	}
+
+	return KVM_RISCV_CSR_PRIV_U;
+}
+
+static int csr_privilege_access_trap(struct kvm_vcpu *vcpu,
+				     unsigned int csr_num)
+{
+	unsigned int csr_priv = csr_required_privilege(csr_num);
+	unsigned int effective_priv = csr_effective_privilege(vcpu);
+
+	if (effective_priv >= csr_priv)
+		return 0;
+
+	if (kvm_riscv_vcpu_hmode_active(vcpu) &&
+	    csr_priv <= KVM_RISCV_CSR_PRIV_H)
+		return KVM_INSN_VIRTUAL_TRAP;
+
+	return KVM_INSN_ILLEGAL_TRAP;
+}
+
+static bool csr_is_absent_n_extension_csr(unsigned int csr_num)
+{
+	switch (csr_num) {
+	case KVM_RISCV_CSR_USTATUS:
+	case KVM_RISCV_CSR_UIE:
+	case KVM_RISCV_CSR_UTVEC:
+	case KVM_RISCV_CSR_USCRATCH:
+	case KVM_RISCV_CSR_UEPC:
+	case KVM_RISCV_CSR_UCAUSE:
+	case KVM_RISCV_CSR_UTVAL:
+	case KVM_RISCV_CSR_UIP:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static int csr_absent_n_extension_access_trap(unsigned int csr_num)
+{
+	if (csr_is_absent_n_extension_csr(csr_num))
+		return KVM_INSN_ILLEGAL_TRAP;
+
+	return 0;
+}
+
+static int csr_absent_smode_access_trap(unsigned int csr_num)
+{
+	switch (csr_num) {
+	case KVM_RISCV_CSR_SEDELEG:
+	case KVM_RISCV_CSR_SMODE_ABSENT_99F:
+	case KVM_RISCV_CSR_SMODE_ABSENT_9B3:
+		/*
+		 * The current paired QEMU/TCG CSR table has no operation for
+		 * these supervisor-level encodings.  Treat them as absent CSRs
+		 * instead of exiting to userspace CSR emulation, which otherwise
+		 * leaves the STING illegal-access snippets spinning at the same
+		 * PC until the watchdog fires.
+		 */
+		return KVM_INSN_ILLEGAL_TRAP;
+	default:
+		return 0;
+	}
+}
+
+static bool csr_is_stimecmp(unsigned int csr_num)
+{
+	return csr_num == CSR_STIMECMP || csr_num == CSR_STIMECMPH;
+}
+
+static bool csr_is_vstimecmp(unsigned int csr_num)
+{
+	return csr_num == CSR_VSTIMECMP || csr_num == CSR_VSTIMECMPH;
+}
+
+static int csr_sstc_cmp_access_trap(struct kvm_vcpu *vcpu,
+				    unsigned int csr_num)
+{
+	if (!csr_is_stimecmp(csr_num) && !csr_is_vstimecmp(csr_num))
+		return 0;
+
+	if (vcpu->kvm->arch.m_mode && vcpu->arch.mmode.active)
+		return 0;
+
+	if (!riscv_isa_extension_available(vcpu->arch.isa, SSTC))
+		return kvm_riscv_vcpu_hmode_active(vcpu) ?
+		       KVM_INSN_VIRTUAL_TRAP : KVM_INSN_ILLEGAL_TRAP;
+
+	if (kvm_riscv_vcpu_hmode_active(vcpu)) {
+		if (csr_is_vstimecmp(csr_num))
+			return KVM_INSN_VIRTUAL_TRAP;
+		if (!(vcpu->arch.hmode.henvcfg & ENVCFG_STCE))
+			return KVM_INSN_VIRTUAL_TRAP;
+		return 0;
+	}
+
+	if (vcpu->kvm->arch.m_mode &&
+	    !(vcpu->arch.mmode.menvcfg & ENVCFG_STCE))
+		return KVM_INSN_ILLEGAL_TRAP;
+
+	return 0;
+}
+
+static int csr_zcmt_access_trap(struct kvm_vcpu *vcpu, unsigned int csr_num)
+{
+	if (csr_num != KVM_RISCV_CSR_JVT)
+		return 0;
+
+	/*
+	 * KVM does not expose Zcmt or model JVT state.  Match QEMU/TCG by
+	 * treating JVT as absent, which raises illegal-instruction before any
+	 * virtual/stateen access checks.
+	 */
+	return KVM_INSN_ILLEGAL_TRAP;
+}
+
+static int csr_unimplemented_context_access_trap(struct kvm_vcpu *vcpu,
+						 unsigned int csr_num)
+{
+	if (csr_num != KVM_RISCV_CSR_SCONTEXT)
+		return 0;
+
+	/*
+	 * The paired direct-TCG model has no SCONTEXT CSR entry, so an access to
+	 * this supervisor context CSR must behave as an absent CSR.  Inject the
+	 * illegal-instruction trap in KVM instead of handing an unimplemented
+	 * CSR exit to userspace.
+	 */
+	return KVM_INSN_ILLEGAL_TRAP;
+}
+
+static bool csr_is_vector_csr(unsigned int csr_num)
+{
+	switch (csr_num) {
+	case CSR_VSTART:
+	case CSR_VXSAT:
+	case CSR_VXRM:
+	case CSR_VCSR:
+	case CSR_VL:
+	case CSR_VTYPE:
+	case CSR_VLENB:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static int csr_vector_access_trap(struct kvm_vcpu *vcpu,
+				  unsigned int csr_num)
+{
+	unsigned long vs_status;
+
+	if (!csr_is_vector_csr(csr_num))
+		return 0;
+
+	if (!riscv_isa_extension_available(vcpu->arch.isa, v))
+		return KVM_INSN_ILLEGAL_TRAP;
+
+	if (vcpu->kvm->arch.m_mode && vcpu->arch.mmode.active)
+		vs_status = vcpu->arch.mmode.mstatus;
+	else
+		vs_status = vcpu->arch.guest_context.sstatus;
+
+	if (!(vs_status & SR_VS))
+		return KVM_INSN_ILLEGAL_TRAP;
+
+	if (kvm_riscv_vcpu_hmode_active(vcpu) &&
+	    !(vcpu->arch.hmode.hs.vsstatus & SR_VS))
+		return KVM_INSN_ILLEGAL_TRAP;
+
+	return 0;
+}
+
 /**
  * kvm_riscv_vcpu_csr_return -- Handle CSR read/write after user space
  *				emulation or in-kernel emulation
@@ -240,32 +467,39 @@ static int csr_insn(struct kvm_vcpu *vcpu, struct kvm_run *run, ulong insn)
 	ulong rs1_val = GET_RS1(insn, &vcpu->arch.guest_context);
 	const struct csr_func *tcfn, *cfn = NULL;
 	ulong val = 0, wr_mask = 0, new_val = 0;
+	bool write = false;
 
 	/* Decode the CSR instruction */
 	switch (GET_FUNCT3(insn)) {
 	case GET_FUNCT3(INSN_MATCH_CSRRW):
 		wr_mask = -1UL;
 		new_val = rs1_val;
+		write = true;
 		break;
 	case GET_FUNCT3(INSN_MATCH_CSRRS):
 		wr_mask = rs1_val;
 		new_val = -1UL;
+		write = rs1_num != 0;
 		break;
 	case GET_FUNCT3(INSN_MATCH_CSRRC):
 		wr_mask = rs1_val;
 		new_val = 0;
+		write = rs1_num != 0;
 		break;
 	case GET_FUNCT3(INSN_MATCH_CSRRWI):
 		wr_mask = -1UL;
 		new_val = rs1_num;
+		write = true;
 		break;
 	case GET_FUNCT3(INSN_MATCH_CSRRSI):
 		wr_mask = rs1_num;
 		new_val = -1UL;
+		write = rs1_num != 0;
 		break;
 	case GET_FUNCT3(INSN_MATCH_CSRRCI):
 		wr_mask = rs1_num;
 		new_val = 0;
+		write = rs1_num != 0;
 		break;
 	default:
 		return rc;
@@ -280,6 +514,38 @@ static int csr_insn(struct kvm_vcpu *vcpu, struct kvm_run *run, ulong insn)
 	run->riscv_csr.new_value = new_val;
 	run->riscv_csr.write_mask = wr_mask;
 	run->riscv_csr.ret_value = 0;
+
+	rc = csr_readonly_access_trap(csr_num, write);
+	if (rc)
+		return rc;
+
+	rc = csr_absent_n_extension_access_trap(csr_num);
+	if (rc)
+		return rc;
+
+	rc = csr_absent_smode_access_trap(csr_num);
+	if (rc)
+		return rc;
+
+	rc = csr_sstc_cmp_access_trap(vcpu, csr_num);
+	if (rc)
+		return rc;
+
+	rc = csr_zcmt_access_trap(vcpu, csr_num);
+	if (rc)
+		return rc;
+
+	rc = csr_unimplemented_context_access_trap(vcpu, csr_num);
+	if (rc)
+		return rc;
+
+	rc = csr_vector_access_trap(vcpu, csr_num);
+	if (rc)
+		return rc;
+
+	rc = csr_privilege_access_trap(vcpu, csr_num);
+	if (rc)
+		return rc;
 
 	/* Find in-kernel CSR function */
 	for (i = 0; i < ARRAY_SIZE(csr_funcs); i++) {
