@@ -10,11 +10,20 @@
 
 #include "sting_config.h"
 
+#define KVM_RISCV_MSTATUS_MPRV		BIT(17)
 #define KVM_RISCV_HSTATUS_WRITABLE	(HSTATUS_VTSR | HSTATUS_VTW | \
 					 HSTATUS_VTVM | HSTATUS_VGEIN | \
 					 HSTATUS_HU | HSTATUS_SPVP | \
 					 HSTATUS_SPV | HSTATUS_GVA | \
 					 HSTATUS_VSBE)
+#ifdef CONFIG_64BIT
+#define KVM_RISCV_HSTATUS_HUPMM_RESERVED \
+	(HSTATUS_HUPMM_PMLEN_16 & ~HSTATUS_HUPMM_PMLEN_7)
+#define KVM_RISCV_ENVCFG_PMM_RESERVED \
+	(ENVCFG_PMM_PMLEN_16 & ~ENVCFG_PMM_PMLEN_7)
+#define KVM_RISCV_NAPOT_64K_ORDER	4
+#endif
+#define KVM_RISCV_PTE_NAPOT		BIT_ULL(63)
 /* HEDELEG is the VS subset of the architectural delegable exceptions. */
 #define KVM_RISCV_HEDELEG_MASK		(BIT(EXC_INST_MISALIGNED) | \
 					 BIT(EXC_INST_ACCESS) | \
@@ -35,11 +44,63 @@
 #define KVM_RISCV_CSR_HSTATEEN1		0x60d
 #define KVM_RISCV_CSR_HSTATEEN2		0x60e
 #define KVM_RISCV_CSR_HSTATEEN3		0x60f
+#define KVM_RISCV_HLV_HSV_RS1_MASK	GENMASK(19, 15)
 
 static unsigned long hmode_rmw(unsigned long old, unsigned long new_val,
 			       unsigned long wr_mask)
 {
 	return (old & ~wr_mask) | (new_val & wr_mask);
+}
+
+static bool hmode_envcfg_pmm_valid(unsigned long envcfg)
+{
+#ifdef CONFIG_64BIT
+	return (envcfg & ENVCFG_PMM) != KVM_RISCV_ENVCFG_PMM_RESERVED;
+#else
+	return !(envcfg & ENVCFG_PMM);
+#endif
+}
+
+static unsigned long hmode_hstatus_writable_mask(struct kvm_vcpu *vcpu,
+						 unsigned long old,
+						 unsigned long new_val,
+						 unsigned long wr_mask)
+{
+	unsigned long mask = KVM_RISCV_HSTATUS_WRITABLE;
+
+#ifdef CONFIG_64BIT
+	if (riscv_isa_extension_available(vcpu->arch.isa, SSNPM)) {
+		unsigned long value = hmode_rmw(old, new_val, wr_mask);
+
+		if ((value & HSTATUS_HUPMM) !=
+		    KVM_RISCV_HSTATUS_HUPMM_RESERVED)
+			mask |= HSTATUS_HUPMM;
+	}
+#endif
+
+	return mask;
+}
+
+static unsigned long hmode_henvcfg_write_mask(struct kvm_vcpu *vcpu,
+					      unsigned long old,
+					      unsigned long new_val,
+					      unsigned long wr_mask)
+{
+	unsigned long value = hmode_rmw(old, new_val, wr_mask);
+	unsigned long mask = wr_mask;
+
+	if (!riscv_isa_extension_available(vcpu->arch.isa, SSNPM) ||
+	    !hmode_envcfg_pmm_valid(value))
+		mask &= ~ENVCFG_PMM;
+
+	if (vcpu->kvm->arch.m_mode) {
+		unsigned long menvcfg_mask = ENVCFG_PBMTE | ENVCFG_STCE |
+					     ENVCFG_ADUE;
+
+		mask &= ~(menvcfg_mask & ~vcpu->arch.mmode.menvcfg);
+	}
+
+	return mask;
 }
 
 static void hmode_save_vs(struct kvm_vcpu_hmode_vs *vs)
@@ -223,7 +284,8 @@ int kvm_riscv_vcpu_hmode_csr_rmw(struct kvm_vcpu *vcpu,
 		old = h->hstatus;
 		*val = old;
 		h->hstatus = hmode_rmw(old, new_val,
-					 wr_mask & KVM_RISCV_HSTATUS_WRITABLE);
+				wr_mask & hmode_hstatus_writable_mask(vcpu,
+						old, new_val, wr_mask));
 #ifdef CONFIG_64BIT
 		h->hstatus &= ~HSTATUS_VSXL;
 		h->hstatus |= 2UL << HSTATUS_VSXL_SHIFT;
@@ -256,10 +318,10 @@ int kvm_riscv_vcpu_hmode_csr_rmw(struct kvm_vcpu *vcpu,
 	case CSR_HENVCFG:
 		old = h->henvcfg;
 		*val = old;
-		/* HENVCFG bits are only writable when MENVCFG enables them. */
-		if (vcpu->kvm->arch.m_mode && vcpu->arch.mmode.active)
-			wr_mask &= vcpu->arch.mmode.menvcfg;
+		wr_mask = hmode_henvcfg_write_mask(vcpu, old, new_val,
+						   wr_mask);
 		h->henvcfg = hmode_rmw(old, new_val, wr_mask);
+		vcpu->arch.cfg.henvcfg = h->henvcfg;
 		return KVM_INSN_CONTINUE_NEXT_SEPC;
 	case CSR_HSTATEEN0:
 		old = h->hstateen0;
@@ -463,7 +525,8 @@ int kvm_riscv_vcpu_hmode_trap(struct kvm_vcpu *vcpu,
 		h->hstatus |= HSTATUS_SPVP;
 	else
 		h->hstatus &= ~HSTATUS_SPVP;
-	if (trap->scause == EXC_INST_GUEST_PAGE_FAULT ||
+	if (trap->gva ||
+	    trap->scause == EXC_INST_GUEST_PAGE_FAULT ||
 	    trap->scause == EXC_LOAD_GUEST_PAGE_FAULT ||
 	    trap->scause == EXC_STORE_GUEST_PAGE_FAULT)
 		h->hstatus |= HSTATUS_GVA;
@@ -532,17 +595,199 @@ struct hmode_gstage_walk {
 struct hmode_vsstage_walk {
 	gpa_t nested_gpa;
 	gpa_t fault_gpa;
+	bool fault_gstage;
 };
 
+enum hmode_walk_fault {
+	HMODE_WALK_FAULT_NONE,
+	HMODE_WALK_FAULT_VS,
+	HMODE_WALK_FAULT_VS_GSTAGE,
+	HMODE_WALK_FAULT_GSTAGE,
+};
+
+static bool hmode_menvcfg_adue_enabled(struct kvm_vcpu *vcpu)
+{
+	const unsigned long *isa = vcpu->arch.isa;
+	struct kvm_vcpu_hmode *h = &vcpu->arch.hmode;
+
+	if (!riscv_isa_extension_available(isa, SVADU))
+		return !riscv_isa_extension_available(isa, SVADE);
+
+	if (vcpu->kvm->arch.m_mode)
+		return vcpu->arch.mmode.menvcfg & ENVCFG_ADUE;
+
+	return h->henvcfg & ENVCFG_ADUE;
+}
+
+static bool hmode_walk_adue_enabled(struct kvm_vcpu *vcpu,
+				    bool first_stage, bool two_stage)
+{
+	bool adue = hmode_menvcfg_adue_enabled(vcpu);
+
+	if (first_stage && two_stage && kvm_riscv_vcpu_hmode_active(vcpu))
+		adue = adue && (vcpu->arch.hmode.henvcfg & ENVCFG_ADUE);
+
+	return adue;
+}
+
+static unsigned long hmode_hupmm_to_envcfg_pmm(unsigned long hstatus)
+{
+#ifdef CONFIG_64BIT
+	switch (hstatus & HSTATUS_HUPMM) {
+	case HSTATUS_HUPMM_PMLEN_7:
+		return ENVCFG_PMM_PMLEN_7;
+	case HSTATUS_HUPMM_PMLEN_16:
+		return ENVCFG_PMM_PMLEN_16;
+	default:
+		return ENVCFG_PMM_PMLEN_0;
+	}
+#else
+	return 0;
+#endif
+}
+
+static unsigned long hmode_hlv_hsv_addr_mode(struct kvm_vcpu *vcpu)
+{
+	unsigned long mstatus = vcpu->arch.mmode.mstatus;
+
+	if (vcpu->kvm->arch.m_mode && vcpu->arch.mmode.active) {
+		if (mstatus & KVM_RISCV_MSTATUS_MPRV)
+			return (mstatus & SR_MPP) >> 11;
+		return KVM_RISCV_MODE_M;
+	}
+
+	return (vcpu->arch.guest_context.sstatus & SR_SPP) ?
+	       KVM_RISCV_MODE_S : KVM_RISCV_MODE_U;
+}
+
+static unsigned long hmode_hlv_hsv_exec_mode(struct kvm_vcpu *vcpu)
+{
+	if (vcpu->kvm->arch.m_mode && vcpu->arch.mmode.active)
+		return KVM_RISCV_MODE_M;
+
+	return (vcpu->arch.guest_context.sstatus & SR_SPP) ?
+	       KVM_RISCV_MODE_S : KVM_RISCV_MODE_U;
+}
+
+static unsigned long hmode_hlv_hsv_status(struct kvm_vcpu *vcpu)
+{
+	if (vcpu->kvm->arch.m_mode && vcpu->arch.mmode.active)
+		return vcpu->arch.mmode.mstatus;
+
+	return ncsr_read(CSR_VSSTATUS);
+}
+
+static unsigned long hmode_hlv_hsv_pmm(struct kvm_vcpu *vcpu)
+{
+	struct kvm_vcpu_hmode *h = &vcpu->arch.hmode;
+
+	if (hmode_hlv_hsv_addr_mode(vcpu) == KVM_RISCV_MODE_U)
+		return hmode_hupmm_to_envcfg_pmm(h->hstatus);
+	if (h->hstatus & HSTATUS_SPVP)
+		return h->henvcfg & ENVCFG_PMM;
+	if (vcpu->kvm->arch.m_mode)
+		return vcpu->arch.mmode.senvcfg & ENVCFG_PMM;
+	return ncsr_read(CSR_SENVCFG) & ENVCFG_PMM;
+}
+
+static unsigned long hmode_adjust_addr_virt(struct kvm_vcpu *vcpu,
+					    unsigned long addr)
+{
+#ifdef CONFIG_64BIT
+	unsigned int pmlen;
+
+	switch (hmode_hlv_hsv_pmm(vcpu)) {
+	case ENVCFG_PMM_PMLEN_7:
+		pmlen = 7;
+		break;
+	case ENVCFG_PMM_PMLEN_16:
+		pmlen = 16;
+		break;
+	default:
+		return addr;
+	}
+
+	return (unsigned long)(((u64)addr << pmlen) >> pmlen);
+#else
+	return addr;
+#endif
+}
+
+static int hmode_update_leaf_ad(struct kvm_vcpu *vcpu, gpa_t pte_gpa,
+				u64 pte, bool is_write)
+{
+	u64 reread, updated;
+
+	updated = pte | _PAGE_ACCESSED;
+	if (is_write)
+		updated |= _PAGE_DIRTY;
+	if (updated == pte)
+		return 0;
+
+	if (kvm_read_guest(vcpu->kvm, pte_gpa, &reread, sizeof(reread)))
+		return -EFAULT;
+	if (reread != pte)
+		return -EAGAIN;
+	if (kvm_write_guest(vcpu->kvm, pte_gpa, &updated, sizeof(updated)))
+		return -EFAULT;
+
+	return 0;
+}
+
+static bool hmode_pte_napot_reserved(struct kvm_vcpu *vcpu, u64 pte)
+{
+#ifdef CONFIG_64BIT
+	return (pte & KVM_RISCV_PTE_NAPOT) &&
+	       !riscv_isa_extension_available(vcpu->arch.isa, SVNAPOT);
+#else
+	return false;
+#endif
+}
+
+static int hmode_leaf_addr(struct kvm_vcpu *vcpu, u64 pte, u64 ppn,
+			   u64 addr, int level, gpa_t *pa)
+{
+	u64 vpn = addr >> PAGE_SHIFT;
+	u64 vpn_mask;
+	u64 napot_mask = 0;
+
+	vpn_mask = BIT_ULL(level * kvm_riscv_gstage_index_bits) - 1;
+
+#ifdef CONFIG_64BIT
+	if (pte & KVM_RISCV_PTE_NAPOT) {
+		unsigned int napot_bits;
+
+		if (!riscv_isa_extension_available(vcpu->arch.isa, SVNAPOT))
+			return -EFAULT;
+		if (!ppn)
+			return -EFAULT;
+
+		napot_bits = __builtin_ctzll(ppn) + 1;
+		if (level || napot_bits != KVM_RISCV_NAPOT_64K_ORDER)
+			return -EFAULT;
+
+		napot_mask = BIT_ULL(napot_bits) - 1;
+	}
+#endif
+
+	if ((ppn & ~napot_mask) & vpn_mask)
+		return -EFAULT;
+
+	*pa = (((ppn & ~napot_mask) | (vpn & napot_mask) |
+		(vpn & vpn_mask)) << PAGE_SHIFT) | (addr & (PAGE_SIZE - 1));
+	return 0;
+}
+
 static int hmode_walk_gstage(struct kvm_vcpu *vcpu, gpa_t gpa,
-			     unsigned long scause, unsigned long vsstatus,
+			     unsigned long scause, bool mxr,
 			     struct hmode_gstage_walk *walk)
 {
 	struct kvm_vcpu_hmode *h = &vcpu->arch.hmode;
-	u64 pte, ppn, page_mask;
-	gpa_t table;
+	u64 pte, ppn;
+	gpa_t table, root;
 	unsigned long mode, index, shift;
-	int level, levels;
+	bool adue, is_store;
+	int level, levels, ret;
 
 	memset(walk, 0, sizeof(*walk));
 	walk->level = -1;
@@ -574,7 +819,11 @@ static int hmode_walk_gstage(struct kvm_vcpu *vcpu, gpa_t gpa,
 	levels = 2;
 #endif
 
-	table = (h->hgatp & HGATP_PPN) << PAGE_SHIFT;
+	root = (h->hgatp & HGATP_PPN) << PAGE_SHIFT;
+	adue = hmode_walk_adue_enabled(vcpu, false, false);
+	is_store = scause == EXC_STORE_GUEST_PAGE_FAULT;
+restart:
+	table = root;
 	for (level = levels - 1; level >= 0; level--) {
 		shift = PAGE_SHIFT + level * kvm_riscv_gstage_index_bits;
 		index = (gpa >> shift) &
@@ -589,32 +838,49 @@ static int hmode_walk_gstage(struct kvm_vcpu *vcpu, gpa_t gpa,
 		if (!(pte & _PAGE_PRESENT) ||
 		    ((pte & _PAGE_WRITE) && !(pte & _PAGE_READ)))
 			return -EFAULT;
+		if (hmode_pte_napot_reserved(vcpu, pte))
+			return -EFAULT;
 
 		ppn = (pte >> _PAGE_PFN_SHIFT) & HGATP_PPN;
 		if (!(pte & _PAGE_LEAF)) {
 			if (!level)
 				return -EFAULT;
+			if (pte & KVM_RISCV_PTE_NAPOT)
+				return -EFAULT;
 			table = ppn << PAGE_SHIFT;
 			continue;
 		}
 
-		if (!(pte & _PAGE_ACCESSED) ||
-		    (scause == EXC_STORE_GUEST_PAGE_FAULT &&
-		     (!(pte & _PAGE_WRITE) || !(pte & _PAGE_DIRTY))) ||
+		if ((is_store && !(pte & _PAGE_WRITE)) ||
 		    (scause == EXC_INST_GUEST_PAGE_FAULT &&
 		     !(pte & _PAGE_EXEC)) ||
 		    (scause == EXC_LOAD_GUEST_PAGE_FAULT &&
 		     !(pte & _PAGE_READ) &&
-		     (!(vsstatus & KVM_RISCV_SSTATUS_MXR) ||
-		      !(pte & _PAGE_EXEC))))
+		     (!mxr || !(pte & _PAGE_EXEC))))
 			return -EACCES;
 
-		page_mask = BIT_ULL(PAGE_SHIFT +
-				    level * kvm_riscv_gstage_index_bits) - 1;
-		if ((ppn << PAGE_SHIFT) & page_mask)
-			return -EFAULT;
-		walk->source_gpa = (ppn << PAGE_SHIFT) | (gpa & page_mask);
-		walk->writable = pte & _PAGE_WRITE;
+		if (!(pte & _PAGE_ACCESSED) ||
+		    (is_store && !(pte & _PAGE_DIRTY))) {
+			if (!adue)
+				return -EACCES;
+			ret = hmode_update_leaf_ad(vcpu, walk->pte_gpa, pte,
+						   is_store);
+			if (ret == -EAGAIN)
+				goto restart;
+			if (ret)
+				return ret;
+			pte |= _PAGE_ACCESSED;
+			if (is_store)
+				pte |= _PAGE_DIRTY;
+			walk->pte = pte;
+		}
+
+		ret = hmode_leaf_addr(vcpu, pte, ppn, gpa, level,
+				      &walk->source_gpa);
+		if (ret)
+			return ret;
+		walk->writable = (pte & _PAGE_WRITE) &&
+				  (is_store || (pte & _PAGE_DIRTY));
 		walk->executable = pte & _PAGE_EXEC;
 		return 0;
 	}
@@ -626,13 +892,14 @@ static int hmode_walk_vsstage(struct kvm_vcpu *vcpu, unsigned long gva,
 			      unsigned long vsatp,
 			      unsigned long vsstatus,
 			      bool virtual_supervisor, bool use_nested,
-			      bool is_write, bool is_exec,
+			      bool is_write, bool is_exec, bool gstage_mxr,
 			      struct hmode_vsstage_walk *walk)
 {
 	struct hmode_gstage_walk gstage;
 	unsigned long mode, index, shift;
-	u64 pte, ppn, page_mask;
-	gpa_t table;
+	u64 pte, ppn;
+	gpa_t table, root;
+	bool adue;
 	int level, levels, ret;
 
 	memset(walk, 0, sizeof(*walk));
@@ -662,7 +929,10 @@ static int hmode_walk_vsstage(struct kvm_vcpu *vcpu, unsigned long gva,
 	levels = 2;
 #endif
 
-	table = (vsatp & SATP_PPN) << PAGE_SHIFT;
+	root = (vsatp & SATP_PPN) << PAGE_SHIFT;
+	adue = hmode_walk_adue_enabled(vcpu, true, use_nested);
+restart:
+	table = root;
 	for (level = levels - 1; level >= 0; level--) {
 		shift = PAGE_SHIFT + level * kvm_riscv_gstage_index_bits;
 		index = (gva >> shift) &
@@ -670,32 +940,38 @@ static int hmode_walk_vsstage(struct kvm_vcpu *vcpu, unsigned long gva,
 		walk->fault_gpa = table + index * sizeof(pte);
 		if (use_nested)
 			ret = hmode_walk_gstage(vcpu, walk->fault_gpa,
-					 EXC_LOAD_GUEST_PAGE_FAULT, vsstatus,
+					 EXC_LOAD_GUEST_PAGE_FAULT, gstage_mxr,
 					 &gstage);
 		else {
 			gstage.source_gpa = walk->fault_gpa;
 			ret = 0;
 		}
-		if (ret)
+		if (ret) {
+			walk->fault_gstage = use_nested;
 			return -EREMOTE;
+		}
 		if (kvm_read_guest(vcpu->kvm, gstage.source_gpa,
-				   &pte, sizeof(pte)))
+				   &pte, sizeof(pte))) {
+			walk->fault_gstage = true;
 			return -EREMOTE;
+		}
 		if (!(pte & _PAGE_PRESENT) ||
 		    ((pte & _PAGE_WRITE) && !(pte & _PAGE_READ)))
+			return -EFAULT;
+		if (hmode_pte_napot_reserved(vcpu, pte))
 			return -EFAULT;
 
 		ppn = (pte >> _PAGE_PFN_SHIFT) & SATP_PPN;
 		if (!(pte & _PAGE_LEAF)) {
 			if (!level)
 				return -EFAULT;
+			if (pte & KVM_RISCV_PTE_NAPOT)
+				return -EFAULT;
 			table = ppn << PAGE_SHIFT;
 			continue;
 		}
 
-		if (!(pte & _PAGE_ACCESSED) ||
-		    (is_write && (!(pte & _PAGE_WRITE) ||
-				  !(pte & _PAGE_DIRTY))) ||
+		if ((is_write && !(pte & _PAGE_WRITE)) ||
 		    (is_exec && !(pte & _PAGE_EXEC)) ||
 		    (!is_write && !is_exec && !(pte & _PAGE_READ) &&
 			     (!(vsstatus & KVM_RISCV_SSTATUS_MXR) ||
@@ -709,11 +985,27 @@ static int hmode_walk_vsstage(struct kvm_vcpu *vcpu, unsigned long gva,
 			return -EACCES;
 		}
 
-		page_mask = BIT_ULL(PAGE_SHIFT +
-				    level * kvm_riscv_gstage_index_bits) - 1;
-		if ((ppn << PAGE_SHIFT) & page_mask)
-			return -EFAULT;
-		walk->nested_gpa = (ppn << PAGE_SHIFT) | (gva & page_mask);
+		if (!(pte & _PAGE_ACCESSED) ||
+		    (is_write && !(pte & _PAGE_DIRTY))) {
+			if (!adue)
+				return -EACCES;
+			ret = hmode_update_leaf_ad(vcpu, gstage.source_gpa,
+						   pte, is_write);
+			if (ret == -EAGAIN)
+				goto restart;
+			if (ret) {
+				walk->fault_gstage = true;
+				return -EREMOTE;
+			}
+			pte |= _PAGE_ACCESSED;
+			if (is_write)
+				pte |= _PAGE_DIRTY;
+		}
+
+		ret = hmode_leaf_addr(vcpu, pte, ppn, gva, level,
+				      &walk->nested_gpa);
+		if (ret)
+			return ret;
 		return 0;
 	}
 
@@ -724,26 +1016,33 @@ static int hmode_walk_combined(struct kvm_vcpu *vcpu, unsigned long gva,
 			       unsigned long vsatp,
 			       unsigned long vsstatus,
 			       bool virtual_supervisor, bool use_nested,
-			       bool is_write, bool is_exec,
+			       bool is_write, bool is_exec, bool gstage_mxr,
 			       struct hmode_vsstage_walk *vsstage,
 			       struct hmode_gstage_walk *gstage,
-			       bool *gstage_fault)
+			       enum hmode_walk_fault *fault)
 {
 	int ret;
 
-	*gstage_fault = false;
+	*fault = HMODE_WALK_FAULT_NONE;
 	ret = hmode_walk_vsstage(vcpu, gva, vsatp, vsstatus,
 				 virtual_supervisor, use_nested,
-				 is_write, is_exec, vsstage);
-	if (ret)
+				 is_write, is_exec, gstage_mxr, vsstage);
+	if (ret) {
+		*fault = vsstage->fault_gstage ?
+			 HMODE_WALK_FAULT_VS_GSTAGE :
+			 HMODE_WALK_FAULT_VS;
 		return ret;
+	}
 
-	*gstage_fault = true;
-	if (use_nested)
-		return hmode_walk_gstage(vcpu, vsstage->nested_gpa,
+	if (use_nested) {
+		ret = hmode_walk_gstage(vcpu, vsstage->nested_gpa,
 			is_write ? EXC_STORE_GUEST_PAGE_FAULT :
 			(is_exec ? EXC_INST_GUEST_PAGE_FAULT :
-			 EXC_LOAD_GUEST_PAGE_FAULT), vsstatus, gstage);
+			 EXC_LOAD_GUEST_PAGE_FAULT), gstage_mxr, gstage);
+		if (ret)
+			*fault = HMODE_WALK_FAULT_GSTAGE;
+		return ret;
+	}
 
 	gstage->source_gpa = vsstage->nested_gpa;
 	gstage->writable = true;
@@ -761,7 +1060,8 @@ int kvm_riscv_vcpu_hmode_translate(struct kvm_vcpu *vcpu,
 	unsigned long mstatus = vcpu->arch.mmode.mstatus;
 	unsigned long vsstatus = h->vs.vsstatus;
 	unsigned long mpp = (mstatus & SR_MPP) >> 11;
-	bool gstage_fault;
+	bool gstage_mxr = mstatus & KVM_RISCV_SSTATUS_MXR;
+	enum hmode_walk_fault fault;
 	int ret;
 
 	if (!kvm_riscv_vcpu_mmode_mprv_virtual(vcpu))
@@ -770,8 +1070,9 @@ int kvm_riscv_vcpu_hmode_translate(struct kvm_vcpu *vcpu,
 	vsstatus |= mstatus & (SR_SUM | KVM_RISCV_SSTATUS_MXR);
 	ret = hmode_walk_combined(vcpu, gva, h->vs.vsatp, vsstatus,
 				  mpp != KVM_RISCV_MODE_U, true,
-				  is_write, is_exec, &vsstage, &gstage,
-				  &gstage_fault);
+				  is_write, is_exec, gstage_mxr,
+				  &vsstage, &gstage,
+				  &fault);
 	if (!ret)
 		*source_gpa = gstage.source_gpa;
 	return ret;
@@ -785,20 +1086,35 @@ static int hmode_inject_hs(struct kvm_vcpu *vcpu, unsigned long cause,
 		.sepc = vcpu->arch.guest_context.sepc,
 		.scause = cause,
 		.stval = tval,
+		.gva = gva,
 	};
 	struct kvm_vcpu_hmode *h = &vcpu->arch.hmode;
 
+	if (vcpu->kvm->arch.m_mode &&
+	    !kvm_riscv_vcpu_mmode_exception_delegated(vcpu, cause)) {
+		trap.htval = htval;
+		trap.htinst = htinst;
+		return kvm_riscv_vcpu_mmode_trap_info(vcpu, &trap);
+	}
 	h->htval = htval;
 	h->htinst = htinst;
 	if (gva)
 		h->hstatus |= HSTATUS_GVA;
 	else
 		h->hstatus &= ~HSTATUS_GVA;
-	if (vcpu->kvm->arch.m_mode &&
-	    !kvm_riscv_vcpu_mmode_exception_delegated(vcpu, cause))
-		return kvm_riscv_vcpu_mmode_trap(vcpu, cause, tval);
 	kvm_riscv_vcpu_trap_redirect(vcpu, &trap);
 	return 1;
+}
+
+static unsigned long hmode_hlv_hsv_tinst(unsigned long insn,
+					 unsigned long addr,
+					 unsigned long fault_addr,
+					 int len)
+{
+	unsigned long offset;
+
+	offset = (fault_addr - addr) & (len - 1);
+	return (insn & ~KVM_RISCV_HLV_HSV_RS1_MASK) | (offset << 15);
 }
 
 int kvm_riscv_vcpu_hmode_hlv_hsv(struct kvm_vcpu *vcpu,
@@ -808,8 +1124,10 @@ int kvm_riscv_vcpu_hmode_hlv_hsv(struct kvm_vcpu *vcpu,
 	struct hmode_vsstage_walk vsstage;
 	struct hmode_gstage_walk gstage;
 	struct kvm_cpu_context *ct = &vcpu->arch.guest_context;
-	unsigned long addr, value = 0, vsatp, vsstatus;
-	bool use_nested, gstage_fault;
+	unsigned long raw_addr, addr, tinst, value = 0, vsatp, vsstatus;
+	unsigned long status;
+	enum hmode_walk_fault fault;
+	bool use_nested, gstage_mxr;
 	unsigned int funct7, rs2;
 	bool is_store, is_exec = false, is_unsigned = false;
 	int len, ret;
@@ -818,6 +1136,9 @@ int kvm_riscv_vcpu_hmode_hlv_hsv(struct kvm_vcpu *vcpu,
 		return KVM_INSN_ILLEGAL_TRAP;
 	if (vcpu->arch.hmode.active)
 		return KVM_INSN_VIRTUAL_TRAP;
+	if (hmode_hlv_hsv_exec_mode(vcpu) == KVM_RISCV_MODE_U &&
+	    !(h->hstatus & HSTATUS_HU))
+		return KVM_INSN_ILLEGAL_TRAP;
 
 	funct7 = (insn >> 25) & 0x7f;
 	rs2 = (insn >> 20) & 0x1f;
@@ -868,32 +1189,49 @@ int kvm_riscv_vcpu_hmode_hlv_hsv(struct kvm_vcpu *vcpu,
 		return KVM_INSN_ILLEGAL_TRAP;
 	}
 
-	addr = GET_RS1(insn, ct);
+	raw_addr = GET_RS1(insn, ct);
+	addr = hmode_adjust_addr_virt(vcpu, raw_addr);
+	tinst = hmode_hlv_hsv_tinst(insn, addr, addr, len);
 	if (addr & (len - 1))
 		return hmode_inject_hs(vcpu,
 			is_store ? EXC_STORE_MISALIGNED : EXC_LOAD_MISALIGNED,
-			addr, 0, insn, true);
-	/* HLV/HSV in HS always uses the architectural nested VS context. */
+			addr, 0, tinst, true);
+	/* HLV/HSV in HS/M always uses the architectural nested VS context. */
 	use_nested = vcpu->kvm->arch.nested;
 	vsatp = h->vs.vsatp;
-	vsstatus = h->vs.vsstatus;
+	status = hmode_hlv_hsv_status(vcpu);
+	vsstatus = h->vs.vsstatus | (status & KVM_RISCV_SSTATUS_MXR);
+	gstage_mxr = status & KVM_RISCV_SSTATUS_MXR;
 	ret = hmode_walk_combined(vcpu, addr, vsatp, vsstatus,
 				  h->hstatus & HSTATUS_SPVP, use_nested,
-				  is_store, is_exec, &vsstage, &gstage,
-				  &gstage_fault);
+				  is_store, is_exec, gstage_mxr,
+				  &vsstage, &gstage,
+				  &fault);
 	if (ret) {
-		if (gstage_fault) {
+		if (fault == HMODE_WALK_FAULT_VS_GSTAGE) {
 			return hmode_inject_hs(vcpu,
 				is_store ? EXC_STORE_GUEST_PAGE_FAULT :
 				(is_exec ? EXC_INST_GUEST_PAGE_FAULT :
 				 EXC_LOAD_GUEST_PAGE_FAULT),
-				addr, vsstage.nested_gpa >> 2, insn, true);
+				addr, vsstage.fault_gpa >> 2,
+#ifdef CONFIG_64BIT
+				0x3000,
+#else
+				0x2000,
+#endif
+				true);
+		}
+		if (fault == HMODE_WALK_FAULT_GSTAGE) {
+			return hmode_inject_hs(vcpu,
+				is_store ? EXC_STORE_GUEST_PAGE_FAULT :
+				(is_exec ? EXC_INST_GUEST_PAGE_FAULT :
+				 EXC_LOAD_GUEST_PAGE_FAULT),
+				addr, vsstage.nested_gpa >> 2, tinst, true);
 		}
 		return hmode_inject_hs(vcpu,
 			is_store ? EXC_STORE_PAGE_FAULT :
 			(is_exec ? EXC_INST_PAGE_FAULT : EXC_LOAD_PAGE_FAULT),
-			addr, ret == -EREMOTE ? vsstage.fault_gpa >> 2 : 0,
-			insn, true);
+			addr, 0, tinst, true);
 	}
 
 	if (is_store) {
@@ -907,7 +1245,7 @@ int kvm_riscv_vcpu_hmode_hlv_hsv(struct kvm_vcpu *vcpu,
 	if (ret)
 		return hmode_inject_hs(vcpu,
 			is_store ? EXC_STORE_ACCESS : EXC_LOAD_ACCESS,
-			addr, 0, insn, true);
+			addr, 0, tinst, true);
 
 	if (!is_store) {
 		if (!is_unsigned) {
@@ -941,6 +1279,7 @@ int kvm_riscv_vcpu_hmode_page_fault(struct kvm_vcpu *vcpu,
 	gfn_t source_gfn;
 	bool slot_writable;
 	unsigned long vsstatus = vcpu->arch.hmode.vs.vsstatus;
+	bool gstage_mxr = false;
 	int ret;
 
 	if (!kvm_riscv_vcpu_hmode_active(vcpu) &&
@@ -960,8 +1299,13 @@ int kvm_riscv_vcpu_hmode_page_fault(struct kvm_vcpu *vcpu,
 		vsstatus &= ~(SR_SUM | KVM_RISCV_SSTATUS_MXR);
 		vsstatus |= vcpu->arch.mmode.mstatus &
 			    (SR_SUM | KVM_RISCV_SSTATUS_MXR);
+		gstage_mxr = vcpu->arch.mmode.mstatus &
+			     KVM_RISCV_SSTATUS_MXR;
+	} else if (kvm_riscv_vcpu_hmode_active(vcpu)) {
+		gstage_mxr = vcpu->arch.hmode.hs.vsstatus &
+			     KVM_RISCV_SSTATUS_MXR;
 	}
-	ret = hmode_walk_gstage(vcpu, nested_gpa, trap->scause, vsstatus,
+	ret = hmode_walk_gstage(vcpu, nested_gpa, trap->scause, gstage_mxr,
 				&walk);
 	if (ret) {
 		if (kvm_riscv_sting_log_enabled(KVM_RISCV_STING_LOG_NESTED))
@@ -994,11 +1338,12 @@ int kvm_riscv_vcpu_hmode_page_fault(struct kvm_vcpu *vcpu,
 			access_trap.scause = EXC_INST_ACCESS;
 			access_trap.htval = 0;
 			access_trap.htinst = 0;
+			access_trap.gva = true;
 			if (vcpu->kvm->arch.m_mode &&
 			    !kvm_riscv_vcpu_mmode_exception_delegated(
 						vcpu, EXC_INST_ACCESS))
-				return kvm_riscv_vcpu_mmode_trap(
-					vcpu, EXC_INST_ACCESS, access_trap.stval);
+				return kvm_riscv_vcpu_mmode_trap_info(
+					vcpu, &access_trap);
 			return kvm_riscv_vcpu_hmode_trap(vcpu, &access_trap);
 		}
 		case EXC_LOAD_GUEST_PAGE_FAULT:
