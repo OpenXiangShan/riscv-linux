@@ -18,17 +18,80 @@
 
 #define KVM_RISCV_MSTATUS_MXR	BIT(19)
 
+static inline int vcpu_redirect(struct kvm_vcpu *vcpu,
+				struct kvm_cpu_trap *trap);
+
+static int mmode_trap_info(struct kvm_vcpu *vcpu, struct kvm_cpu_trap *trap,
+			   unsigned long cause, unsigned long tval)
+{
+	struct kvm_cpu_trap mtrap = *trap;
+
+	mtrap.scause = cause;
+	mtrap.stval = tval;
+	return kvm_riscv_vcpu_mmode_trap_info(vcpu, &mtrap);
+}
+
+static unsigned long mmode_current_mode(struct kvm_vcpu *vcpu)
+{
+	if (vcpu->arch.mmode.active)
+		return KVM_RISCV_MODE_M;
+
+	return (vcpu->arch.guest_context.sstatus & SR_SPP) ?
+	       KVM_RISCV_MODE_S : KVM_RISCV_MODE_U;
+}
+
+static bool gstage_page_fault_access(struct kvm_cpu_trap *trap,
+				     u8 *pmp_access,
+				     unsigned long *access_cause)
+{
+	switch (trap->scause) {
+	case EXC_INST_GUEST_PAGE_FAULT:
+		*pmp_access = PMP_X;
+		*access_cause = EXC_INST_ACCESS;
+		return true;
+	case EXC_LOAD_GUEST_PAGE_FAULT:
+		*pmp_access = PMP_R;
+		*access_cause = EXC_LOAD_ACCESS;
+		return true;
+	case EXC_STORE_GUEST_PAGE_FAULT:
+		*pmp_access = PMP_W;
+		*access_cause = EXC_STORE_ACCESS;
+		return true;
+	default:
+		return false;
+	}
+}
+
 static int gstage_page_fault(struct kvm_vcpu *vcpu, struct kvm_run *run,
 			     struct kvm_cpu_trap *trap)
 {
 	struct kvm_gstage_mapping host_map;
 	struct kvm_memory_slot *memslot;
-	unsigned long hva, fault_addr;
+	unsigned long access_cause, hva, fault_addr, mode;
 	bool writable;
 	gfn_t gfn;
+	u8 pmp_access;
 	int ret;
 
 	fault_addr = (trap->htval << 2) | (trap->stval & 0x3);
+	if (vcpu->kvm->arch.m_mode &&
+	    gstage_page_fault_access(trap, &pmp_access, &access_cause)) {
+		mode = mmode_current_mode(vcpu);
+		if (!kvm_riscv_vcpu_mmode_pmp_check_mode(vcpu,
+							 fault_addr & PAGE_MASK,
+							 PAGE_SIZE, pmp_access,
+							 mode)) {
+			struct kvm_cpu_trap access_trap = *trap;
+
+			access_trap.scause = access_cause;
+			if (kvm_riscv_sting_log_enabled(KVM_RISCV_STING_LOG_GSTAGE))
+				kvm_info("STING_GSTAGE pmp deny pc=0x%lx cause=0x%lx gpa=0x%lx access=0x%x mode=%lu\n",
+					 trap->sepc, trap->scause, fault_addr,
+					 pmp_access, mode);
+			return vcpu_redirect(vcpu, &access_trap);
+		}
+	}
+
 	gfn = fault_addr >> PAGE_SHIFT;
 	memslot = gfn_to_memslot(vcpu->kvm, gfn);
 	hva = gfn_to_hva_memslot_prot(memslot, gfn, &writable);
@@ -152,6 +215,8 @@ unsigned long kvm_riscv_vcpu_unpriv_read(struct kvm_vcpu *vcpu,
 
 	local_irq_restore(flags);
 
+	if (trap->scause)
+		trap->gva = true;
 	return val;
 }
 
@@ -203,13 +268,16 @@ static unsigned long mmode_mprv_read(struct kvm_vcpu *vcpu,
 	register unsigned long taddr asm("a0");
 	register unsigned long ttmp asm("a1");
 	unsigned long flags, val = 0, vsstatus;
-	unsigned long old_stvec, old_hstatus, old_vsatp, old_vsstatus, old_hgatp;
+	unsigned long old_stvec, old_hstatus, old_vsatp, old_vsstatus;
+	unsigned long old_senvcfg, old_henvcfg, old_hgatp;
 
 	local_irq_save(flags);
 	memset(trap, 0, sizeof(*trap));
 	old_hgatp = mmode_mprv_hgatp_swap(vcpu);
 	old_hstatus = csr_swap(CSR_HSTATUS, mmode_mprv_hstatus(vcpu));
 	old_vsatp = csr_swap(CSR_VSATP, mmode_mprv_vsatp(vcpu));
+	old_senvcfg = csr_swap(CSR_SENVCFG, vcpu->arch.mmode.senvcfg);
+	old_henvcfg = csr_swap(CSR_HENVCFG, vcpu->arch.cfg.henvcfg);
 	vsstatus = csr_read(CSR_VSSTATUS) &
 		   ~(SR_SUM | KVM_RISCV_MSTATUS_MXR);
 	vsstatus |= vcpu->arch.mmode.mstatus &
@@ -257,9 +325,13 @@ static unsigned long mmode_mprv_read(struct kvm_vcpu *vcpu,
 	csr_write(CSR_STVEC, old_stvec);
 	csr_write(CSR_VSSTATUS, old_vsstatus);
 	csr_write(CSR_VSATP, old_vsatp);
+	csr_write(CSR_HENVCFG, old_henvcfg);
+	csr_write(CSR_SENVCFG, old_senvcfg);
 	csr_write(CSR_HSTATUS, old_hstatus);
 	mmode_mprv_hgatp_restore(vcpu, old_hgatp);
 	local_irq_restore(flags);
+	if (trap->scause)
+		trap->gva = true;
 	return val;
 }
 
@@ -270,13 +342,16 @@ static void mmode_mprv_write(struct kvm_vcpu *vcpu,
 	register unsigned long taddr asm("a0");
 	register unsigned long ttmp asm("a1");
 	unsigned long flags, vsstatus;
-	unsigned long old_stvec, old_hstatus, old_vsatp, old_vsstatus, old_hgatp;
+	unsigned long old_stvec, old_hstatus, old_vsatp, old_vsstatus;
+	unsigned long old_senvcfg, old_henvcfg, old_hgatp;
 
 	local_irq_save(flags);
 	memset(trap, 0, sizeof(*trap));
 	old_hgatp = mmode_mprv_hgatp_swap(vcpu);
 	old_hstatus = csr_swap(CSR_HSTATUS, mmode_mprv_hstatus(vcpu));
 	old_vsatp = csr_swap(CSR_VSATP, mmode_mprv_vsatp(vcpu));
+	old_senvcfg = csr_swap(CSR_SENVCFG, vcpu->arch.mmode.senvcfg);
+	old_henvcfg = csr_swap(CSR_HENVCFG, vcpu->arch.cfg.henvcfg);
 	vsstatus = csr_read(CSR_VSSTATUS) &
 		   ~(SR_SUM | KVM_RISCV_MSTATUS_MXR);
 	vsstatus |= vcpu->arch.mmode.mstatus &
@@ -315,9 +390,13 @@ static void mmode_mprv_write(struct kvm_vcpu *vcpu,
 	csr_write(CSR_STVEC, old_stvec);
 	csr_write(CSR_VSSTATUS, old_vsstatus);
 	csr_write(CSR_VSATP, old_vsatp);
+	csr_write(CSR_HENVCFG, old_henvcfg);
+	csr_write(CSR_SENVCFG, old_senvcfg);
 	csr_write(CSR_HSTATUS, old_hstatus);
 	mmode_mprv_hgatp_restore(vcpu, old_hgatp);
 	local_irq_restore(flags);
+	if (trap->scause)
+		trap->gva = true;
 }
 
 /* PMP applies after all effective MPRV address-translation stages. */
@@ -424,10 +503,10 @@ static int mmode_mprv_fault(struct kvm_vcpu *vcpu, struct kvm_run *run,
 	} else {
 		insn = kvm_riscv_vcpu_unpriv_read(vcpu, true, ct->sepc, &utrap);
 		if (utrap.scause) {
-			if (utrap.scause == EXC_INST_GUEST_PAGE_FAULT)
+			if (utrap.scause == EXC_INST_GUEST_PAGE_FAULT ||
+			    utrap.scause == EXC_LOAD_GUEST_PAGE_FAULT)
 				return gstage_page_fault(vcpu, run, &utrap);
-			return kvm_riscv_vcpu_mmode_trap(vcpu, utrap.scause,
-							   utrap.stval);
+			return kvm_riscv_vcpu_mmode_trap_info(vcpu, &utrap);
 		}
 	}
 	insn_len = INSN_LEN(insn);
@@ -502,7 +581,7 @@ static int mmode_mprv_fault(struct kvm_vcpu *vcpu, struct kvm_run *run,
 						     load ? PMP_R : PMP_W) :
 			      kvm_riscv_vcpu_mmode_pmp_check(vcpu, fault_addr, 1,
 							 load ? PMP_R : PMP_W)))
-			return kvm_riscv_vcpu_mmode_trap(vcpu,
+			return mmode_trap_info(vcpu, trap,
 				load ? EXC_LOAD_ACCESS : EXC_STORE_ACCESS,
 				fault_addr);
 		return gstage_page_fault(vcpu, run, trap);
@@ -511,7 +590,7 @@ static int mmode_mprv_fault(struct kvm_vcpu *vcpu, struct kvm_run *run,
 						    load ? PMP_R : PMP_W) :
 		      kvm_riscv_vcpu_mmode_pmp_check(vcpu, fault_addr, len,
 						       load ? PMP_R : PMP_W)))
-		return kvm_riscv_vcpu_mmode_trap(vcpu,
+		return mmode_trap_info(vcpu, trap,
 			load ? EXC_LOAD_ACCESS : EXC_STORE_ACCESS, fault_addr);
 	if (!emulate)
 		return gstage_page_fault(vcpu, run, trap);
@@ -534,8 +613,7 @@ static int mmode_mprv_fault(struct kvm_vcpu *vcpu, struct kvm_run *run,
 			access_trap.htinst = insn;
 			return gstage_page_fault(vcpu, run, &access_trap);
 		}
-		return kvm_riscv_vcpu_mmode_trap(vcpu, access_trap.scause,
-						   access_trap.stval);
+		return kvm_riscv_vcpu_mmode_trap_info(vcpu, &access_trap);
 	}
 	if (load)
 		SET_RD(insn, ct, val);
@@ -588,8 +666,7 @@ static inline int vcpu_redirect(struct kvm_vcpu *vcpu, struct kvm_cpu_trap *trap
 
 	if (vcpu->kvm->arch.m_mode &&
 	    !kvm_riscv_vcpu_mmode_exception_delegated(vcpu, trap->scause))
-		return kvm_riscv_vcpu_mmode_trap(vcpu, trap->scause,
-						  trap->stval);
+		return kvm_riscv_vcpu_mmode_trap_info(vcpu, trap);
 
 	if (kvm_riscv_vcpu_hmode_active(vcpu))
 		return kvm_riscv_vcpu_hmode_trap(vcpu, trap);
@@ -619,7 +696,6 @@ int kvm_riscv_vcpu_exit(struct kvm_vcpu *vcpu, struct kvm_run *run,
 			 trap->sepc, trap->scause, trap->stval, trap->htval,
 			 trap->htinst, vcpu->arch.mmode.active,
 			 vcpu->arch.hmode.active);
-
 	/* If we got host interrupt then do nothing. */
 	if (trap->scause & CAUSE_IRQ_FLAG) {
 		irq = trap->scause & ~CAUSE_IRQ_FLAG;
@@ -692,13 +768,12 @@ int kvm_riscv_vcpu_exit(struct kvm_vcpu *vcpu, struct kvm_run *run,
 	case EXC_SUPERVISOR_SYSCALL:
 		if (vcpu->kvm->arch.m_mode &&
 		    !kvm_riscv_vcpu_hmode_active(vcpu))
-			ret = kvm_riscv_vcpu_mmode_trap(vcpu,
+			ret = mmode_trap_info(vcpu, trap,
 					vcpu->arch.mmode.active ? 11 : 9, 0);
 		else if (vcpu->kvm->arch.m_mode &&
 			 !kvm_riscv_vcpu_mmode_exception_delegated(
 						vcpu, trap->scause))
-			ret = kvm_riscv_vcpu_mmode_trap(vcpu,
-						      trap->scause, 0);
+			ret = mmode_trap_info(vcpu, trap, trap->scause, 0);
 		else if (kvm_riscv_vcpu_hmode_active(vcpu))
 			ret = kvm_riscv_vcpu_hmode_trap(vcpu, trap);
 		else if (vcpu->arch.guest_context.hstatus & HSTATUS_SPV)
@@ -711,8 +786,7 @@ int kvm_riscv_vcpu_exit(struct kvm_vcpu *vcpu, struct kvm_run *run,
 		if (kvm_riscv_vcpu_hmode_active(vcpu))
 			ret = kvm_riscv_vcpu_hmode_trap(vcpu, trap);
 		else if (vcpu->kvm->arch.m_mode && !vcpu->guest_debug)
-			ret = kvm_riscv_vcpu_mmode_trap(vcpu,
-							  EXC_BREAKPOINT, trap->stval);
+			ret = kvm_riscv_vcpu_mmode_trap_info(vcpu, trap);
 		else {
 			run->exit_reason = KVM_EXIT_DEBUG;
 			ret = 0;
