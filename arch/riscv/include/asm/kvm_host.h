@@ -131,6 +131,7 @@ struct kvm_cpu_trap {
 	unsigned long stval;
 	unsigned long htval;
 	unsigned long htinst;
+	bool gva;
 };
 
 struct kvm_cpu_context {
@@ -427,6 +428,10 @@ bool kvm_riscv_vcpu_mmode_mprv_virtual(struct kvm_vcpu *vcpu);
 bool kvm_riscv_vcpu_mmode_pmp_check(struct kvm_vcpu *vcpu,
 					    unsigned long addr,
 					    unsigned long size, u8 access);
+bool kvm_riscv_vcpu_mmode_pmp_check_mode(struct kvm_vcpu *vcpu,
+					 unsigned long addr,
+					 unsigned long size, u8 access,
+					 unsigned long mode);
 bool kvm_riscv_vcpu_mmode_exception_delegated(struct kvm_vcpu *vcpu,
 						       unsigned long cause);
 unsigned long kvm_riscv_vcpu_mmode_hedeleg(struct kvm_vcpu *vcpu);
@@ -441,6 +446,8 @@ int kvm_riscv_vcpu_mmode_mret(struct kvm_vcpu *vcpu);
 int kvm_riscv_vcpu_mmode_trap(struct kvm_vcpu *vcpu,
 				      unsigned long cause,
 				      unsigned long tval);
+int kvm_riscv_vcpu_mmode_trap_info(struct kvm_vcpu *vcpu,
+				   struct kvm_cpu_trap *trap);
 int kvm_riscv_vcpu_mmode_check_interrupt(struct kvm_vcpu *vcpu);
 
 void kvm_riscv_vcpu_hmode_reset(struct kvm_vcpu *vcpu);

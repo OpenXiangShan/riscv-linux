@@ -701,6 +701,26 @@ void kvm_arch_vcpu_load(struct kvm_vcpu *vcpu, int cpu)
 	vcpu->cpu = cpu;
 }
 
+static unsigned long kvm_riscv_merge_live_fs_vs(unsigned long old,
+						unsigned long live)
+{
+	return max(old & SR_FS, live & SR_FS) |
+	       max(old & SR_VS, live & SR_VS);
+}
+
+static void kvm_riscv_vcpu_sync_live_fs_vs(struct kvm_vcpu *vcpu)
+{
+	struct kvm_cpu_context *cntx = &vcpu->arch.guest_context;
+	unsigned long fs_vs;
+
+	if (!vcpu->kvm->arch.m_mode)
+		return;
+
+	fs_vs = ncsr_read(CSR_VSSTATUS) & SR_FS_VS;
+	cntx->sstatus = (cntx->sstatus & ~SR_FS_VS) |
+			kvm_riscv_merge_live_fs_vs(cntx->sstatus, fs_vs);
+}
+
 void kvm_arch_vcpu_put(struct kvm_vcpu *vcpu)
 {
 	void *nsh;
@@ -710,6 +730,7 @@ void kvm_arch_vcpu_put(struct kvm_vcpu *vcpu)
 
 	kvm_riscv_vcpu_aia_put(vcpu);
 
+	kvm_riscv_vcpu_sync_live_fs_vs(vcpu);
 	kvm_riscv_vcpu_guest_fp_save(&vcpu->arch.guest_context,
 				     vcpu->arch.isa);
 	kvm_riscv_vcpu_host_fp_restore(&vcpu->arch.host_context);
@@ -834,8 +855,11 @@ static __always_inline void kvm_riscv_vcpu_swap_in_guest_state(struct kvm_vcpu *
 	struct kvm_vcpu_smstateen_csr *smcsr = &vcpu->arch.smstateen_csr;
 	struct kvm_vcpu_csr *csr = &vcpu->arch.guest_csr;
 	struct kvm_vcpu_config *cfg = &vcpu->arch.cfg;
+	unsigned long scounteren = csr->scounteren;
 
-	vcpu->arch.host_scounteren = csr_swap(CSR_SCOUNTEREN, csr->scounteren);
+	if (vcpu->kvm->arch.m_mode)
+		scounteren = vcpu->arch.mmode.scounteren;
+	vcpu->arch.host_scounteren = csr_swap(CSR_SCOUNTEREN, scounteren);
 	vcpu->arch.host_senvcfg = csr_swap(CSR_SENVCFG, csr->senvcfg);
 	if (riscv_has_extension_unlikely(RISCV_ISA_EXT_SMSTATEEN) &&
 	    (cfg->hstateen0 & SMSTATEEN0_SSTATEEN0))
@@ -848,8 +872,12 @@ static __always_inline void kvm_riscv_vcpu_swap_in_host_state(struct kvm_vcpu *v
 	struct kvm_vcpu_smstateen_csr *smcsr = &vcpu->arch.smstateen_csr;
 	struct kvm_vcpu_csr *csr = &vcpu->arch.guest_csr;
 	struct kvm_vcpu_config *cfg = &vcpu->arch.cfg;
+	unsigned long scounteren;
 
-	csr->scounteren = csr_swap(CSR_SCOUNTEREN, vcpu->arch.host_scounteren);
+	scounteren = csr_swap(CSR_SCOUNTEREN, vcpu->arch.host_scounteren);
+	csr->scounteren = scounteren;
+	if (vcpu->kvm->arch.m_mode)
+		vcpu->arch.mmode.scounteren = scounteren;
 	csr->senvcfg = csr_swap(CSR_SENVCFG, vcpu->arch.host_senvcfg);
 	if (riscv_has_extension_unlikely(RISCV_ISA_EXT_SMSTATEEN) &&
 	    (cfg->hstateen0 & SMSTATEEN0_SSTATEEN0))
@@ -938,6 +966,7 @@ static void noinstr kvm_riscv_vcpu_enter_exit(struct kvm_vcpu *vcpu,
 	trap->sepc = gcntx->sepc;
 	trap->scause = csr_read(CSR_SCAUSE);
 	trap->stval = csr_read(CSR_STVAL);
+	trap->gva = gcntx->hstatus & HSTATUS_GVA;
 
 	vcpu->arch.last_exit_cpu = vcpu->cpu;
 	guest_state_exit_irqoff();

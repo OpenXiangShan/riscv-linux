@@ -4,10 +4,12 @@
 #include <asm/csr.h>
 #include <asm/kvm_mmu.h>
 #include <asm/kvm_nacl.h>
+#include <asm/kvm_tlb.h>
 #include <asm/timex.h>
 
 #define KVM_RISCV_MSTATUS_MPP_SHIFT	11
 #define KVM_RISCV_MSTATUS_MPRV		BIT(17)
+#define KVM_RISCV_MSTATUS_GVA		BIT(38)
 #define KVM_RISCV_MSTATUS_MPV		BIT(39)
 #define KVM_RISCV_CSR_MTINST		0x34a
 #define KVM_RISCV_CSR_MTVAL2		0x34b
@@ -40,6 +42,12 @@
 					 BIT(IRQ_S_TIMER) | BIT(IRQ_S_EXT))
 #define KVM_RISCV_MIDELEG_MASK		0x3666UL
 #define KVM_RISCV_MCOUNTINHIBIT_MASK	~BIT(1)
+#define KVM_RISCV_COUNTEREN_MASK	GENMASK(31, 0)
+#define KVM_RISCV_MMODE_PMP_GRANULARITY	4096UL
+#define KVM_RISCV_MMODE_PMP_TOR_MASK \
+	((KVM_RISCV_MMODE_PMP_GRANULARITY >> 2) - 1)
+#define KVM_RISCV_MMODE_PMP_NAPOT_MASK \
+	((KVM_RISCV_MMODE_PMP_GRANULARITY >> 3) - 1)
 /* Match the architectural/QEMU delegable exception set. */
 #define KVM_RISCV_MEDELEG_MASK		(BIT(EXC_INST_MISALIGNED) | \
 					 BIT(EXC_INST_ACCESS) | \
@@ -106,14 +114,63 @@ static bool mmode_pmpaddr_locked(struct kvm_vcpu_mmode *m,
 	return false;
 }
 
-bool kvm_riscv_vcpu_mmode_pmp_check(struct kvm_vcpu *vcpu,
-					    unsigned long addr,
-					    unsigned long size, u8 access)
+static unsigned long mmode_pmpaddr_readback(struct kvm_vcpu_mmode *m,
+					    unsigned int index)
+{
+	unsigned long addr = m->pmpaddr[index];
+	u8 cfg = mmode_pmpcfg_entry(m, index);
+
+	switch (cfg & PMP_A) {
+	case PMP_A_NA4:
+		return addr;
+	case PMP_A_NAPOT:
+		return addr | KVM_RISCV_MMODE_PMP_NAPOT_MASK;
+	case PMP_A_TOR:
+	case 0:
+	default:
+		return addr & ~KVM_RISCV_MMODE_PMP_TOR_MASK;
+	}
+}
+
+static unsigned long mmode_merge_live_fs_vs(unsigned long old,
+					    unsigned long live)
+{
+	return max(old & SR_FS, live & SR_FS) |
+	       max(old & SR_VS, live & SR_VS);
+}
+
+static void mmode_install_fs_vs(struct kvm_vcpu *vcpu, unsigned long fs_vs)
+{
+	struct kvm_vcpu_mmode *m = &vcpu->arch.mmode;
+	unsigned long vsstatus;
+
+	fs_vs &= SR_FS_VS;
+	m->mstatus = (m->mstatus & ~SR_FS_VS) | fs_vs;
+
+	vsstatus = ncsr_read(CSR_VSSTATUS) & ~SR_FS_VS;
+	ncsr_write(CSR_VSSTATUS, vsstatus | fs_vs);
+}
+
+static void mmode_snapshot_fs_vs(struct kvm_vcpu *vcpu)
+{
+	struct kvm_cpu_context *cntx = &vcpu->arch.guest_context;
+	struct kvm_vcpu_mmode *m = &vcpu->arch.mmode;
+	unsigned long fs_vs;
+
+	fs_vs = m->mstatus;
+	if (!m->active)
+		fs_vs = mmode_merge_live_fs_vs(fs_vs, cntx->sstatus);
+	fs_vs = mmode_merge_live_fs_vs(fs_vs, ncsr_read(CSR_VSSTATUS));
+	mmode_install_fs_vs(vcpu, fs_vs);
+}
+
+static bool __kvm_riscv_vcpu_mmode_pmp_check(struct kvm_vcpu *vcpu,
+					     unsigned long addr,
+					     unsigned long size, u8 access,
+					     unsigned long mode)
 {
 	struct kvm_vcpu_mmode *m = &vcpu->arch.mmode;
 	unsigned long last, start, end, previous = 0;
-	unsigned long mpp = (m->mstatus & SR_MPP) >>
-			    KVM_RISCV_MSTATUS_MPP_SHIFT;
 	unsigned int i;
 
 	if (!size)
@@ -124,7 +181,7 @@ bool kvm_riscv_vcpu_mmode_pmp_check(struct kvm_vcpu *vcpu,
 
 	for (i = 0; i < ARRAY_SIZE(m->pmpaddr); i++) {
 		u8 cfg = mmode_pmpcfg_entry(m, i);
-		unsigned long pmpaddr = m->pmpaddr[i];
+		unsigned long pmpaddr = mmode_pmpaddr_readback(m, i);
 		bool first_match, last_match;
 
 		switch (cfg & PMP_A) {
@@ -151,19 +208,40 @@ bool kvm_riscv_vcpu_mmode_pmp_check(struct kvm_vcpu *vcpu,
 		default:
 			return false;
 		}
-		previous = m->pmpaddr[i];
+		previous = pmpaddr;
 		first_match = addr >= start && addr <= end;
 		last_match = last >= start && last <= end;
 		if (first_match != last_match)
 			return false;
 		if (!first_match)
 			continue;
-		if (mpp == KVM_RISCV_MODE_M && !(cfg & PMP_L))
+		if (mode == KVM_RISCV_MODE_M && !(cfg & PMP_L))
 			return true;
 		return (cfg & access) == access;
 	}
 
-	return mpp == KVM_RISCV_MODE_M;
+	return mode == KVM_RISCV_MODE_M;
+}
+
+bool kvm_riscv_vcpu_mmode_pmp_check_mode(struct kvm_vcpu *vcpu,
+					 unsigned long addr,
+					 unsigned long size, u8 access,
+					 unsigned long mode)
+{
+	return __kvm_riscv_vcpu_mmode_pmp_check(vcpu, addr, size, access,
+						mode);
+}
+
+bool kvm_riscv_vcpu_mmode_pmp_check(struct kvm_vcpu *vcpu,
+				    unsigned long addr,
+				    unsigned long size, u8 access)
+{
+	struct kvm_vcpu_mmode *m = &vcpu->arch.mmode;
+	unsigned long mpp = (m->mstatus & SR_MPP) >>
+			    KVM_RISCV_MSTATUS_MPP_SHIFT;
+
+	return __kvm_riscv_vcpu_mmode_pmp_check(vcpu, addr, size, access,
+						mpp);
 }
 
 static unsigned long mmode_misa(struct kvm_vcpu *vcpu)
@@ -247,7 +325,7 @@ unsigned long kvm_riscv_vcpu_mmode_hcounteren(struct kvm_vcpu *vcpu)
 	if (!vcpu->kvm->arch.m_mode || vcpu->arch.mmode.active)
 		return 0;
 
-	return vcpu->arch.mmode.mcounteren & GENMASK(2, 0);
+	return vcpu->arch.mmode.mcounteren & KVM_RISCV_COUNTEREN_MASK;
 }
 
 static void mmode_sync_delegation(struct kvm_vcpu *vcpu)
@@ -268,6 +346,27 @@ static void mmode_sync_counteren(struct kvm_vcpu *vcpu)
 	ncsr_write(CSR_HCOUNTEREN, vcpu->arch.cfg.hcounteren);
 }
 
+static void mmode_sync_scounteren(struct kvm_vcpu *vcpu)
+{
+	struct kvm_vcpu_mmode *m = &vcpu->arch.mmode;
+
+	vcpu->arch.guest_csr.scounteren = m->scounteren;
+	ncsr_write(CSR_SCOUNTEREN, m->scounteren);
+}
+
+static void mmode_set_vsatp(struct kvm_vcpu *vcpu, unsigned long vsatp)
+{
+	unsigned long old_hw_vsatp = ncsr_read(CSR_VSATP);
+
+	if (vcpu->arch.guest_csr.vsatp == vsatp &&
+	    old_hw_vsatp == vsatp)
+		return;
+
+	ncsr_write(CSR_VSATP, vsatp);
+	vcpu->arch.guest_csr.vsatp = vsatp;
+	kvm_riscv_hfence_vvma_all_process(vcpu);
+}
+
 static void mmode_sync_mprv(struct kvm_vcpu *vcpu)
 {
 	struct kvm_vcpu_mmode *m = &vcpu->arch.mmode;
@@ -282,7 +381,7 @@ static void mmode_sync_mprv(struct kvm_vcpu *vcpu)
 	 * existing G-stage mappings when the effective privilege changes so a
 	 * previously mapped bare GPA cannot bypass the software PMP check.
 	 */
-	ncsr_write(CSR_VSATP, 0);
+	mmode_set_vsatp(vcpu, 0);
 	kvm_riscv_mmu_flush(vcpu);
 }
 
@@ -449,9 +548,8 @@ int kvm_riscv_vcpu_mmode_csr_rmw(struct kvm_vcpu *vcpu,
 
 	switch (csr_num) {
 	case CSR_MSTATUS:
+		mmode_snapshot_fs_vs(vcpu);
 		old = m->mstatus;
-		old &= ~(SR_FS | SR_VS);
-		old |= ncsr_read(CSR_VSSTATUS) & (SR_FS | SR_VS);
 		*val = old;
 		m->mstatus = mmode_rmw(old, new_val, wr_mask);
 		m->mstatus &= ~KVM_RISCV_MSTATUS_XLEN;
@@ -460,8 +558,7 @@ int kvm_riscv_vcpu_mmode_csr_rmw(struct kvm_vcpu *vcpu,
 		     (KVM_RISCV_MSTATUS_MPRV | SR_MPP)) &&
 		    ((old | m->mstatus) & KVM_RISCV_MSTATUS_MPRV))
 			mmode_sync_mprv(vcpu);
-		old = ncsr_read(CSR_VSSTATUS) & ~(SR_FS | SR_VS);
-		ncsr_write(CSR_VSSTATUS, old | (m->mstatus & (SR_FS | SR_VS)));
+		mmode_install_fs_vs(vcpu, m->mstatus);
 		return KVM_INSN_CONTINUE_NEXT_SEPC;
 	case CSR_MISA:
 		*val = mmode_misa(vcpu);
@@ -492,7 +589,7 @@ int kvm_riscv_vcpu_mmode_csr_rmw(struct kvm_vcpu *vcpu,
 	case CSR_MCOUNTEREN:
 		*val = m->mcounteren;
 		m->mcounteren = mmode_rmw(m->mcounteren, new_val, wr_mask) &
-				 GENMASK(2, 0);
+				 KVM_RISCV_COUNTEREN_MASK;
 		mmode_sync_counteren(vcpu);
 		return KVM_INSN_CONTINUE_NEXT_SEPC;
 	case CSR_MSTATEEN0:
@@ -528,8 +625,18 @@ int kvm_riscv_vcpu_mmode_csr_rmw(struct kvm_vcpu *vcpu,
 		reg = &m->hstatus;
 		break;
 	case CSR_HCOUNTEREN:
-		reg = &m->hcounteren;
-		break;
+		/*
+		 * HCOUNTEREN is the HS-level counter-enable state that gates
+		 * VS/VU counter CSR access.  Software M-mode executes with the
+		 * nested HS bank inactive, so keep M-mode HCOUNTEREN accesses in
+		 * hmode.hcounteren where hmode_sync_controls() will pick them up
+		 * before entering a virtualized S/U context.
+		 */
+		*val = vcpu->arch.hmode.hcounteren;
+		vcpu->arch.hmode.hcounteren =
+			mmode_rmw(vcpu->arch.hmode.hcounteren, new_val,
+				  wr_mask) & KVM_RISCV_COUNTEREN_MASK;
+		return KVM_INSN_CONTINUE_NEXT_SEPC;
 	case CSR_HEDELEG:
 		reg = &m->hedeleg;
 		break;
@@ -554,6 +661,7 @@ int kvm_riscv_vcpu_mmode_csr_rmw(struct kvm_vcpu *vcpu,
 	case CSR_HENVCFG:
 		old = vcpu->arch.hmode.henvcfg;
 		*val = old;
+		wr_mask &= vcpu->arch.mmode.menvcfg;
 		vcpu->arch.hmode.henvcfg = mmode_rmw(old, new_val, wr_mask);
 		return KVM_INSN_CONTINUE_NEXT_SEPC;
 	case CSR_HSTATEEN0:
@@ -619,8 +727,11 @@ int kvm_riscv_vcpu_mmode_csr_rmw(struct kvm_vcpu *vcpu,
 		mmode_vs_csr_write(csr_num, supported);
 		return KVM_INSN_CONTINUE_NEXT_SEPC;
 	case CSR_SCOUNTEREN:
-		reg = &m->scounteren;
-		break;
+		*val = m->scounteren;
+		m->scounteren = mmode_rmw(m->scounteren, new_val, wr_mask) &
+				 KVM_RISCV_COUNTEREN_MASK;
+		mmode_sync_scounteren(vcpu);
+		return KVM_INSN_CONTINUE_NEXT_SEPC;
 	case CSR_SENVCFG:
 		reg = &m->senvcfg;
 		break;
@@ -718,7 +829,7 @@ int kvm_riscv_vcpu_mmode_csr_rmw(struct kvm_vcpu *vcpu,
 	case CSR_PMPADDR0 ... CSR_PMPADDR0 + 15:
 		pmp_index = csr_num - CSR_PMPADDR0;
 		old = m->pmpaddr[pmp_index];
-		*val = old;
+		*val = mmode_pmpaddr_readback(m, pmp_index);
 		if (!mmode_pmpaddr_locked(m, pmp_index))
 			m->pmpaddr[pmp_index] =
 				mmode_rmw(old, new_val, wr_mask);
@@ -757,6 +868,7 @@ int kvm_riscv_vcpu_mmode_mret(struct kvm_vcpu *vcpu)
 	    next_mode != KVM_RISCV_MODE_U)
 		return KVM_INSN_ILLEGAL_TRAP;
 
+	mmode_snapshot_fs_vs(vcpu);
 	if (m->mstatus & SR_MPIE)
 		m->mstatus |= SR_MIE;
 	else
@@ -770,7 +882,7 @@ int kvm_riscv_vcpu_mmode_mret(struct kvm_vcpu *vcpu)
 	kvm_riscv_vcpu_mmode_set_active(vcpu,
 					next_mode == KVM_RISCV_MODE_M);
 	if (!m->active) {
-		ncsr_write(CSR_VSATP, m->vsatp_valid ? m->vsatp : 0);
+		mmode_set_vsatp(vcpu, m->vsatp_valid ? m->vsatp : 0);
 	} else {
 		mmode_sync_mprv(vcpu);
 	}
@@ -781,6 +893,7 @@ int kvm_riscv_vcpu_mmode_mret(struct kvm_vcpu *vcpu)
 	cntx->sepc = m->mepc;
 	mmode_sync_delegation(vcpu);
 	mmode_sync_counteren(vcpu);
+	mmode_sync_scounteren(vcpu);
 	mmode_sync_s_interrupt(vcpu);
 	if (!m->active && vcpu->kvm->arch.nested)
 		kvm_riscv_vcpu_hmode_set_active(vcpu, next_virtual);
@@ -788,38 +901,49 @@ int kvm_riscv_vcpu_mmode_mret(struct kvm_vcpu *vcpu)
 	return KVM_INSN_CONTINUE_SAME_SEPC;
 }
 
-int kvm_riscv_vcpu_mmode_trap(struct kvm_vcpu *vcpu,
-				      unsigned long cause,
-				      unsigned long tval)
+static int kvm_riscv_vcpu_mmode_trap_raw(struct kvm_vcpu *vcpu,
+					 unsigned long cause,
+					 unsigned long tval,
+					 unsigned long tinst,
+					 unsigned long tval2,
+					 bool tval_is_gva)
 {
 	struct kvm_vcpu_mmode *m = &vcpu->arch.mmode;
 	unsigned long previous_mode, trap_pc, vector = 0;
-	bool previous_virtual;
+	bool previous_mprv_virtual, previous_virtual;
 
 	if (!vcpu->kvm->arch.m_mode)
 		return -EOPNOTSUPP;
 
+	previous_mprv_virtual = kvm_riscv_vcpu_mmode_mprv_virtual(vcpu);
 	previous_virtual = kvm_riscv_vcpu_hmode_active(vcpu);
 	previous_mode = m->active ? KVM_RISCV_MODE_M :
-		((vcpu->arch.guest_context.sstatus & SR_SPP) ?
+		 ((vcpu->arch.guest_context.sstatus & SR_SPP) ?
 		 KVM_RISCV_MODE_S : KVM_RISCV_MODE_U);
 	trap_pc = vcpu->arch.guest_context.sepc;
+	if (!m->active)
+		mmode_snapshot_fs_vs(vcpu);
 	if (previous_virtual)
 		kvm_riscv_vcpu_hmode_set_active(vcpu, false);
 	if (!m->active) {
 		m->vsatp = ncsr_read(CSR_VSATP);
 		m->vsatp_valid = true;
-		ncsr_write(CSR_VSATP, 0);
+		mmode_set_vsatp(vcpu, 0);
 	}
 	m->mepc = trap_pc;
 	m->mcause = cause;
 	m->mtval = tval;
+	m->mtinst = tinst;
+	m->mtval2 = tval2;
 	if (m->mstatus & SR_MIE)
 		m->mstatus |= SR_MPIE;
 	else
 		m->mstatus &= ~SR_MPIE;
-	m->mstatus &= ~(SR_MPP | SR_MIE | KVM_RISCV_MSTATUS_MPV);
+	m->mstatus &= ~(SR_MPP | SR_MIE | KVM_RISCV_MSTATUS_GVA |
+			KVM_RISCV_MSTATUS_MPV);
 	m->mstatus |= previous_mode << KVM_RISCV_MSTATUS_MPP_SHIFT;
+	if (tval_is_gva && (previous_virtual || previous_mprv_virtual))
+		m->mstatus |= KVM_RISCV_MSTATUS_GVA;
 	if (previous_virtual)
 		m->mstatus |= KVM_RISCV_MSTATUS_MPV;
 	kvm_riscv_vcpu_mmode_set_active(vcpu, true);
@@ -831,6 +955,31 @@ int kvm_riscv_vcpu_mmode_trap(struct kvm_vcpu *vcpu,
 	mmode_sync_delegation(vcpu);
 	mmode_sync_counteren(vcpu);
 	return 1;
+}
+
+int kvm_riscv_vcpu_mmode_trap_info(struct kvm_vcpu *vcpu,
+				   struct kvm_cpu_trap *trap)
+{
+	unsigned long tinst = 0, tval2 = 0;
+	bool tval_is_gva = trap->gva;
+
+	if (trap->scause == EXC_INST_GUEST_PAGE_FAULT ||
+	    trap->scause == EXC_LOAD_GUEST_PAGE_FAULT ||
+	    trap->scause == EXC_STORE_GUEST_PAGE_FAULT) {
+		tinst = trap->htinst;
+		tval2 = trap->htval;
+		tval_is_gva = true;
+	}
+
+	return kvm_riscv_vcpu_mmode_trap_raw(vcpu, trap->scause, trap->stval,
+					     tinst, tval2, tval_is_gva);
+}
+
+int kvm_riscv_vcpu_mmode_trap(struct kvm_vcpu *vcpu,
+				      unsigned long cause,
+				      unsigned long tval)
+{
+	return kvm_riscv_vcpu_mmode_trap_raw(vcpu, cause, tval, 0, 0, false);
 }
 
 int kvm_riscv_vcpu_mmode_check_interrupt(struct kvm_vcpu *vcpu)

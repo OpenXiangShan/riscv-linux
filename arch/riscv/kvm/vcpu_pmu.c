@@ -253,6 +253,9 @@ static int pmu_ctr_read(struct kvm_vcpu *vcpu, unsigned long cidx,
 
 	if (pmc->cinfo.type == SBI_PMU_CTR_TYPE_FW) {
 		fevent_code = get_event_code(pmc->event_idx);
+		if (pmc->event_idx == SBI_PMU_EVENT_IDX_INVALID ||
+		    fevent_code >= SBI_PMU_FW_MAX)
+			return -EINVAL;
 		pmc->counter_val = kvpmu->fw_event[fevent_code].value;
 	} else if (pmc->perf_event) {
 		pmc->counter_val += perf_event_read_value(pmc->perf_event, &enabled, &running);
@@ -376,15 +379,23 @@ int kvm_riscv_vcpu_pmu_read_hpm(struct kvm_vcpu *vcpu, unsigned int csr_num,
 	struct kvm_pmu *kvpmu = vcpu_to_pmu(vcpu);
 	int cidx, ret = KVM_INSN_CONTINUE_NEXT_SEPC;
 
+	/* The counter CSRs are read-only. Thus, any write should trap. */
+	if (wr_mask)
+		return KVM_INSN_ILLEGAL_TRAP;
+
+	cidx = csr_num - CSR_CYCLE;
+
 	if (!kvpmu || !kvpmu->init_done) {
 		/*
 		 * In absence of sscofpmf in the platform, the guest OS may use
 		 * the legacy PMU driver to read cycle/instret. In that case,
-		 * just return 0 to avoid any illegal trap. However, any other
-		 * hpmcounter access should result in illegal trap as they must
-		 * be access through SBI PMU only.
+		 * just return 0 to avoid any illegal trap. A software M-mode
+		 * guest may also expose HPM counters directly through its own
+		 * mcounteren/hcounteren state; unimplemented HPM reads return
+		 * the architectural reset value instead of taking a guest trap.
 		 */
-		if (csr_num == CSR_CYCLE || csr_num == CSR_INSTRET) {
+		if (csr_num == CSR_CYCLE || csr_num == CSR_INSTRET ||
+		    (vcpu->kvm->arch.m_mode && cidx != 1)) {
 			*val = 0;
 			return ret;
 		} else {
@@ -392,14 +403,13 @@ int kvm_riscv_vcpu_pmu_read_hpm(struct kvm_vcpu *vcpu, unsigned int csr_num,
 		}
 	}
 
-	/* The counter CSR are read only. Thus, any write should result in illegal traps */
-	if (wr_mask)
+	if (pmu_ctr_read(vcpu, cidx, val) < 0) {
+		if (vcpu->kvm->arch.m_mode && cidx != 1) {
+			*val = 0;
+			return ret;
+		}
 		return KVM_INSN_ILLEGAL_TRAP;
-
-	cidx = csr_num - CSR_CYCLE;
-
-	if (pmu_ctr_read(vcpu, cidx, val) < 0)
-		return KVM_INSN_ILLEGAL_TRAP;
+	}
 
 	return ret;
 }
