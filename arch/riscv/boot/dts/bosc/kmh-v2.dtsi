@@ -584,22 +584,24 @@
 			reg = <0x0 0x38000000 0x0 0x10000>;
 		};
 
-		imsics_m: imsics@3a800000 {
+		imsics_m: interrupt-controller@3a800000 {
 			riscv,num-ids = <0xff>;
 			reg = <0x0 0x3a800000 0x0 0x10000>;
 			msi-controller;
 			interrupt-controller;
 			#interrupt-cells = <0x00>;
-			compatible = "riscv,imsics";
+			#msi-cells = <0x00>;
+			compatible = "bosc,kmh-v2-imsics", "riscv,imsics";
 		};
 
-		imsics_s: imsics@3b000000 {
+		imsics_s: interrupt-controller@3b000000 {
 			riscv,num-ids = <0xff>;
 			reg = <0x0 0x3b000000 0x0 0x80000>;
 			msi-controller;
 			interrupt-controller;
 			#interrupt-cells = <0x00>;
-			compatible = "riscv,imsics";
+			#msi-cells = <0x00>;
+			compatible = "bosc,kmh-v2-imsics", "riscv,imsics";
 			riscv,guest-index-bits = <0x03>;
 		};
 

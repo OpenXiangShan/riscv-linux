@@ -301,11 +301,12 @@
         #size-cells = <0x2>;
 
         /* Global MSI and timer infrastructure */
-        imsics_m: imsics-m {
-            compatible = "riscv,imsics";
+        imsics_m: interrupt-controller@1c000000 {
+            compatible = "bosc,kmh-v2-imsics", "riscv,imsics";
             interrupt-controller;
             msi-controller;
             #interrupt-cells = <0x0>;
+            #msi-cells = <0x0>;
             riscv,num-ids = <0xff>;
             riscv,group-index-bits = <0x2>;
             riscv,group-index-shift = <0x2c>;
@@ -319,11 +320,12 @@
             phandle = <0x8000>;
         };
 
-        imsics_s: imsics-s {
-            compatible = "riscv,imsics";
+        imsics_s: interrupt-controller@1d000000 {
+            compatible = "bosc,kmh-v2-imsics", "riscv,imsics";
             interrupt-controller;
             msi-controller;
             #interrupt-cells = <0x0>;
+            #msi-cells = <0x0>;
             riscv,num-ids = <0xff>;
             riscv,guest-index-bits = <0x4>;
             riscv,group-index-bits = <0x2>;
