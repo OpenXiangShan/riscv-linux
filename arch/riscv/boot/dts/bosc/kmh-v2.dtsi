@@ -605,24 +605,24 @@
 			riscv,guest-index-bits = <0x03>;
 		};
 
-		aplic_s: aplic@31120000 {
+		aplic_s: interrupt-controller@31120000 {
 			riscv,num-sources = <0x60>;
 			reg = <0x0 0x31120000 0x0 0x8000>;
 			msi-parent = <&imsics_s>;
 			interrupt-controller;
 			#interrupt-cells = <0x02>;
-			compatible = "riscv,aplic";
+			compatible = "bosc,kmh-v2-aplic", "riscv,aplic";
 		};
 
-		aplic_m: aplic@31100000 {
-			riscv,delegate = <&aplic_s 0x01 0x60>;
+		aplic_m: interrupt-controller@31100000 {
+			riscv,delegation = <&aplic_s 0x01 0x60>;
 			riscv,children = <&aplic_s>;
 			riscv,num-sources = <0x60>;
 			reg = <0x0 0x31100000 0x0 0x8000>;
 			msi-parent = <&imsics_m>;
 			interrupt-controller;
 			#interrupt-cells = <0x02>;
-			compatible = "riscv,aplic";
+			compatible = "bosc,kmh-v2-aplic", "riscv,aplic";
 		};
 
 		uart0: serial@310b0000 {

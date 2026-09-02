@@ -362,22 +362,21 @@
                 <&cpu_intc12 0x03>, <&cpu_intc13 0x03>, <&cpu_intc14 0x03>, <&cpu_intc15 0x03>;
         };
 
-        aplic_m_die0: aplic-m@1e020000 {
-            compatible = "riscv,aplic";
+        aplic_m_die0: interrupt-controller@1e020000 {
+            compatible = "bosc,kmh-v2-aplic", "riscv,aplic";
             interrupt-controller;
             #address-cells = <0x0>;
             #interrupt-cells = <0x2>;
             riscv,num-sources = <0x60>;
             riscv,children = <&aplic_s_die0>;
-            riscv,delegate = <&aplic_s_die0 0x1 0x60>;
             riscv,delegation = <&aplic_s_die0 0x1 0x60>;
             reg = <0x0 0x1e020000 0x0 0x4000>;
             msi-parent = <&imsics_m>;
             phandle = <0x8082>;
         };
 
-        aplic_s_die0: aplic-s@1e024000 {
-            compatible = "riscv,aplic";
+        aplic_s_die0: interrupt-controller@1e024000 {
+            compatible = "bosc,kmh-v2-aplic", "riscv,aplic";
             interrupt-controller;
             #address-cells = <0x0>;
             #interrupt-cells = <0x2>;
