@@ -27,6 +27,7 @@ properties:
   compatible:
     items:
       - enum:
+          - bosc,kmh-v2-aplic
           - qemu,aplic
       - const: riscv,aplic
 
