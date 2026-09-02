@@ -47,6 +47,7 @@ properties:
   compatible:
     items:
       - enum:
+          - bosc,kmh-v2-imsics
           - qemu,imsics
       - const: riscv,imsics
 
