@@ -231,6 +231,144 @@ ioerr:
 	return VIRTIO_GENIRQ_STATUS_IOERR;
 }
 
+static u32 kvm_genirq_validate_ops(const struct virtio_genirq_op *ops,
+				   u32 op_count, u32 target_count,
+				   u64 *logical_sends, u32 *error_op)
+{
+	u64 total = 0;
+	u32 i;
+
+	for (i = 0; i < op_count; i++) {
+		u64 arg0 = le64_to_cpu(ops[i].arg0);
+		u64 arg1 = le64_to_cpu(ops[i].arg1);
+		u16 target = le16_to_cpu(ops[i].target);
+		u32 count = le32_to_cpu(ops[i].count);
+		u64 sends = 0;
+
+		switch (le16_to_cpu(ops[i].type)) {
+		case VIRTIO_GENIRQ_OP_SEND:
+			if (target >= target_count)
+				goto invalid;
+			sends = count ?: 1;
+			if (sends > VIRTIO_GENIRQ_MAX_REPEAT)
+				goto invalid;
+			break;
+		case VIRTIO_GENIRQ_OP_SEND_RANGE:
+		{
+			u64 stride = arg1 ?: 1;
+			u64 repeat = arg0 ?: 1;
+			u64 last;
+
+			if (repeat > VIRTIO_GENIRQ_MAX_REPEAT ||
+			    stride > U32_MAX)
+				goto invalid;
+			if (count &&
+			    (check_mul_overflow((u64)count - 1, stride, &last) ||
+			     check_add_overflow((u64)target, last, &last) ||
+			     last >= target_count))
+				goto invalid;
+			if (check_mul_overflow((u64)count, repeat, &sends))
+				goto invalid;
+			break;
+		}
+		case VIRTIO_GENIRQ_OP_DELAY_NS:
+			break;
+		case VIRTIO_GENIRQ_OP_RANDOM:
+			sends = count ?: 1;
+			if (sends > VIRTIO_GENIRQ_MAX_REPEAT)
+				goto invalid;
+			break;
+		default:
+			*error_op = i;
+			return VIRTIO_GENIRQ_STATUS_UNSUPPORTED;
+		}
+
+		if (check_add_overflow(total, sends, &total))
+			goto invalid;
+	}
+
+	*logical_sends = total;
+	return VIRTIO_GENIRQ_STATUS_OK;
+
+invalid:
+	*error_op = i;
+	return VIRTIO_GENIRQ_STATUS_INVALID;
+}
+
+static u32 kvm_genirq_relay_run(struct kvm *kvm, struct kvm_genirq *g,
+				const void *req, u32 req_len,
+				const struct virtio_genirq_req_hdr *hdr,
+				const struct virtio_genirq_target *targets,
+				const struct virtio_genirq_op *ops,
+				u32 target_count, u32 op_count,
+				u64 logical_sends, u32 *error_op,
+				struct virtio_genirq_resp *resp)
+{
+	struct virtio_genirq_target *relay_targets;
+	void *relay_req;
+	u32 i, status;
+	int ret;
+
+	relay_req = kmemdup(req, req_len, GFP_KERNEL);
+	if (!relay_req) {
+		ret = -ENOMEM;
+		goto relay_error;
+	}
+
+	relay_targets = relay_req + sizeof(*hdr);
+	for (i = 0; i < target_count; i++) {
+		phys_addr_t hpa;
+
+		ret = kvm_riscv_aia_imsic_translate_vsfile(
+			kvm, le64_to_cpu(relay_targets[i].addr), &hpa);
+		if (ret)
+			goto relay_error_free;
+		relay_targets[i].addr = cpu_to_le64(hpa);
+	}
+
+	pr_info("kvm-genirq: relay request: seq=%llu req_len=%u base=%pa\n",
+		(unsigned long long)le64_to_cpu(hdr->seq), req_len,
+		&g->backing_addr);
+	ret = virtio_genirq_relay_submit(g->backing_addr, relay_req, req_len,
+					 resp,
+					 VIRTIO_GENIRQ_RELAY_TIMEOUT_MS);
+	status = ret ? VIRTIO_GENIRQ_STATUS_IOERR :
+		 le32_to_cpu(resp->status);
+	pr_info("kvm-genirq: relay response: status=%u ret=%d seq=%llu\n",
+		status, ret, (unsigned long long)le64_to_cpu(hdr->seq));
+
+	if (ret == -ENODEV) {
+		pr_info("kvm-genirq: mode=raw-fallback base=%pa seq=%llu\n",
+			&g->backing_addr,
+			(unsigned long long)le64_to_cpu(hdr->seq));
+		kfree(relay_req);
+		status = kvm_genirq_run_ops(kvm, g, targets, target_count,
+					     ops, op_count, error_op);
+		resp->error_op = cpu_to_le32(*error_op);
+		return status;
+	}
+	if (ret)
+		goto relay_error_free;
+
+	if (status == VIRTIO_GENIRQ_STATUS_OK)
+		g->total_sends += logical_sends;
+	else {
+		g->total_errors++;
+		*error_op = le32_to_cpu(resp->error_op);
+	}
+	kfree(relay_req);
+	return status;
+
+relay_error_free:
+	kfree(relay_req);
+relay_error:
+	g->total_errors++;
+	resp->status = cpu_to_le32(VIRTIO_GENIRQ_STATUS_IOERR);
+	resp->error_op = cpu_to_le32(UINT_MAX);
+	resp->seq = hdr->seq;
+	return VIRTIO_GENIRQ_STATUS_IOERR;
+}
+
 static u32 kvm_genirq_handle_request(struct kvm *kvm, struct kvm_genirq *g,
 				     void *req, u32 req_len,
 				     struct virtio_genirq_resp *resp)
@@ -239,7 +377,10 @@ static u32 kvm_genirq_handle_request(struct kvm *kvm, struct kvm_genirq *g,
 	struct virtio_genirq_target *targets;
 	struct virtio_genirq_op *ops;
 	size_t min_len;
-	u32 target_count, op_count, status, error_op = 0;
+	u64 logical_sends = 0;
+	u32 target_count, op_count;
+	u32 status = VIRTIO_GENIRQ_STATUS_INVALID;
+	u32 error_op = UINT_MAX;
 	u16 opcode;
 
 	memset(resp, 0, sizeof(*resp));
@@ -284,14 +425,27 @@ static u32 kvm_genirq_handle_request(struct kvm *kvm, struct kvm_genirq *g,
 				.arg1 = cpu_to_le64(1),
 			};
 
-			status = kvm_genirq_run_ops(kvm, g, targets, target_count,
-							 &op, 1, &error_op);
+			status = kvm_genirq_validate_ops(&op, 1, target_count,
+						  &logical_sends, &error_op);
+			if (status == VIRTIO_GENIRQ_STATUS_OK)
+				status = kvm_genirq_relay_run(
+					kvm, g, req, req_len, &hdr, targets,
+					&op, target_count, 1, logical_sends,
+					&error_op, resp);
 		} else {
-			status = kvm_genirq_run_ops(kvm, g, targets, target_count,
-							 ops, op_count, &error_op);
+			status = kvm_genirq_validate_ops(ops, op_count,
+						  target_count, &logical_sends,
+						  &error_op);
+			if (status == VIRTIO_GENIRQ_STATUS_OK)
+				status = kvm_genirq_relay_run(
+					kvm, g, req, req_len, &hdr, targets,
+					ops, target_count, op_count,
+					logical_sends, &error_op, resp);
 		}
 		resp->status = cpu_to_le32(status);
-		resp->error_op = cpu_to_le32(error_op);
+		if (status == VIRTIO_GENIRQ_STATUS_INVALID ||
+		    status == VIRTIO_GENIRQ_STATUS_UNSUPPORTED)
+			resp->error_op = cpu_to_le32(error_op);
 		break;
 	case VIRTIO_GENIRQ_CMD_GET_STATS:
 		resp->status = cpu_to_le32(VIRTIO_GENIRQ_STATUS_OK);
@@ -704,8 +858,12 @@ static int kvm_genirq_mmio_write(struct kvm_vcpu *vcpu,
 		g->vq.used_idx = 0;
 		break;
 	case VIRTIO_MMIO_QUEUE_NOTIFY:
-		if (v == VIRTIO_GENIRQ_CMD_QUEUE)
+		if (v == VIRTIO_GENIRQ_CMD_QUEUE) {
+			pr_info("kvm-genirq: queue notify: backend=relay base=%pa "
+				"vq_pfn=0x%x vq_num=%u\n",
+				&g->backing_addr, g->vq.pfn, g->vq.num);
 			kvm_genirq_process_vq(kvm, g);
+		}
 		break;
 	case VIRTIO_MMIO_INTERRUPT_ACK:
 		g->interrupt_status &= ~v;

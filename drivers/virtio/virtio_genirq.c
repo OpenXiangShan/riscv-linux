@@ -6,11 +6,13 @@
 #include <linux/interrupt.h>
 #include <linux/irqchip/riscv-imsic.h>
 #include <linux/kref.h>
+#include <linux/list.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/msi.h>
 #include <linux/platform_device.h>
 #include <linux/poll.h>
+#include <linux/refcount.h>
 #include <linux/scatterlist.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
@@ -38,10 +40,17 @@ struct virtio_genirq_target_state {
 	atomic64_t actual;
 };
 
+struct virtio_genirq_vq_cmd {
+	struct completion done;
+	refcount_t refs;
+	u32 resp_len;
+	struct virtio_genirq_resp resp;
+	u8 req[];
+};
+
 struct virtio_genirq {
 	struct virtio_device *vdev;
 	struct virtqueue *vq;
-	struct completion cmd_done;
 	struct mutex lock;
 	struct kref kref;
 	struct platform_device *msi_pdev;
@@ -50,6 +59,8 @@ struct virtio_genirq {
 	struct miscdevice miscdev;
 	wait_queue_head_t waitq;
 	atomic64_t event_seq;
+	struct list_head registry_node;
+	phys_addr_t mmio_base;
 
 	u32 target_count;
 	u32 pattern;
@@ -66,6 +77,7 @@ struct virtio_genirq {
 	int index;
 	bool dead;
 	bool misc_registered;
+	bool registry_registered;
 };
 
 struct virtio_genirq_file {
@@ -75,6 +87,13 @@ struct virtio_genirq_file {
 
 static struct dentry *virtio_genirq_debugfs_root;
 static DEFINE_IDA(virtio_genirq_ida);
+static LIST_HEAD(virtio_genirq_registry);
+static DEFINE_MUTEX(virtio_genirq_registry_lock);
+
+#define VIRTIO_GENIRQ_MAX_REQ_LEN \
+	(sizeof(struct virtio_genirq_req_hdr) + \
+	 VIRTIO_GENIRQ_MAX_TARGETS * sizeof(struct virtio_genirq_target) + \
+	 VIRTIO_GENIRQ_MAX_OPS * sizeof(struct virtio_genirq_op))
 
 static const struct file_operations virtio_genirq_chr_fops;
 
@@ -89,6 +108,71 @@ static void virtio_genirq_release(struct kref *kref)
 static void virtio_genirq_put(struct virtio_genirq *g)
 {
 	kref_put(&g->kref, virtio_genirq_release);
+}
+
+static void virtio_genirq_cmd_put(struct virtio_genirq_vq_cmd *cmd)
+{
+	if (refcount_dec_and_test(&cmd->refs))
+		kfree(cmd);
+}
+
+static struct virtio_genirq *virtio_genirq_registry_get(u64 mmio_base)
+{
+	struct virtio_genirq *g;
+
+	mutex_lock(&virtio_genirq_registry_lock);
+	list_for_each_entry(g, &virtio_genirq_registry, registry_node) {
+		if (g->mmio_base == mmio_base && !g->dead &&
+		    kref_get_unless_zero(&g->kref)) {
+			mutex_unlock(&virtio_genirq_registry_lock);
+			return g;
+		}
+	}
+	mutex_unlock(&virtio_genirq_registry_lock);
+
+	return NULL;
+}
+
+static int virtio_genirq_registry_add(struct virtio_genirq *g)
+{
+	struct device *parent = g->vdev->dev.parent;
+	struct virtio_genirq *entry;
+	struct resource *res;
+
+	if (!parent || !dev_is_platform(parent))
+		return -ENODEV;
+
+	res = platform_get_resource(to_platform_device(parent),
+				    IORESOURCE_MEM, 0);
+	if (!res)
+		return -ENODEV;
+
+	g->mmio_base = res->start;
+	mutex_lock(&virtio_genirq_registry_lock);
+	list_for_each_entry(entry, &virtio_genirq_registry, registry_node) {
+		if (entry->mmio_base == g->mmio_base) {
+			mutex_unlock(&virtio_genirq_registry_lock);
+			return -EEXIST;
+		}
+	}
+	list_add_tail(&g->registry_node, &virtio_genirq_registry);
+	g->registry_registered = true;
+	mutex_unlock(&virtio_genirq_registry_lock);
+
+	return 0;
+}
+
+static void virtio_genirq_registry_remove(struct virtio_genirq *g)
+{
+	mutex_lock(&virtio_genirq_registry_lock);
+	mutex_lock(&g->lock);
+	g->dead = true;
+	if (g->registry_registered) {
+		list_del_init(&g->registry_node);
+		g->registry_registered = false;
+	}
+	mutex_unlock(&g->lock);
+	mutex_unlock(&virtio_genirq_registry_lock);
 }
 
 static const char *virtio_genirq_pattern_name(u32 pattern)
@@ -254,39 +338,103 @@ err_free_targets:
 
 static void virtio_genirq_vq_done(struct virtqueue *vq)
 {
-	struct virtio_genirq *g = vq->vdev->priv;
+	struct virtio_genirq_vq_cmd *cmd;
 	unsigned int len;
 
-	while (virtqueue_get_buf(vq, &len))
-		complete(&g->cmd_done);
+	while ((cmd = virtqueue_get_buf(vq, &len))) {
+		cmd->resp_len = len;
+		complete(&cmd->done);
+		virtio_genirq_cmd_put(cmd);
+	}
 }
 
-static int virtio_genirq_send_request(struct virtio_genirq *g, void *req,
+static int virtio_genirq_send_request(struct virtio_genirq *g, const void *req,
 				      u32 req_len, struct virtio_genirq_resp *resp,
-				      u32 timeout_ms)
+				      u32 timeout_ms, bool relay)
 {
+	struct virtio_genirq_vq_cmd *cmd;
 	struct scatterlist out_sg, in_sg;
 	struct scatterlist *sgs[] = { &out_sg, &in_sg };
 	unsigned long timeout;
 	int ret;
 
-	sg_init_one(&out_sg, req, req_len);
-	sg_init_one(&in_sg, resp, sizeof(*resp));
-	reinit_completion(&g->cmd_done);
+	cmd = kzalloc(struct_size(cmd, req, req_len), GFP_KERNEL);
+	if (!cmd)
+		return -ENOMEM;
 
-	ret = virtqueue_add_sgs(g->vq, sgs, 1, 1, g, GFP_KERNEL);
-	if (ret)
+	init_completion(&cmd->done);
+	refcount_set(&cmd->refs, 2);
+	memcpy(cmd->req, req, req_len);
+	sg_init_one(&out_sg, cmd->req, req_len);
+	sg_init_one(&in_sg, &cmd->resp, sizeof(cmd->resp));
+
+	ret = virtqueue_add_sgs(g->vq, sgs, 1, 1, cmd, GFP_KERNEL);
+	if (ret) {
+		kfree(cmd);
 		return ret;
-
-	virtqueue_kick(g->vq);
-	timeout = msecs_to_jiffies(timeout_ms ?: 5000);
-	if (!wait_for_completion_timeout(&g->cmd_done, timeout)) {
-		virtqueue_detach_unused_buf(g->vq);
-		return -ETIMEDOUT;
 	}
 
-	return 0;
+	virtqueue_kick(g->vq);
+	if (relay)
+		dev_info(&g->vdev->dev, "relay kick: base=%pa\n",
+			 &g->mmio_base);
+	timeout = msecs_to_jiffies(timeout_ms ?: 5000);
+	if (!wait_for_completion_timeout(&cmd->done, timeout)) {
+		ret = -ETIMEDOUT;
+		goto out_put;
+	}
+	if (cmd->resp_len < sizeof(cmd->resp)) {
+		ret = -EIO;
+		goto out_put;
+	}
+	memcpy(resp, &cmd->resp, sizeof(*resp));
+	ret = 0;
+
+out_put:
+	virtio_genirq_cmd_put(cmd);
+	return ret;
 }
+
+int virtio_genirq_relay_submit(u64 mmio_base, const void *req, u32 req_len,
+			       struct virtio_genirq_resp *resp,
+			       unsigned int timeout_ms)
+{
+	struct virtio_genirq *g;
+	int ret;
+
+	might_sleep();
+	if (!req || !resp || req_len < sizeof(struct virtio_genirq_req_hdr) ||
+	    req_len > VIRTIO_GENIRQ_MAX_REQ_LEN)
+		return -EINVAL;
+
+	memset(resp, 0, sizeof(*resp));
+	g = virtio_genirq_registry_get(mmio_base);
+	if (!g)
+		return -ENODEV;
+
+	mutex_lock(&g->lock);
+	if (g->dead || !g->vq) {
+		ret = -ESHUTDOWN;
+	} else {
+		dev_info(&g->vdev->dev,
+			 "relay submit: base=%pa req_len=%u timeout_ms=%u\n",
+			 &g->mmio_base, req_len,
+			 timeout_ms ?: VIRTIO_GENIRQ_RELAY_TIMEOUT_MS);
+		ret = virtio_genirq_send_request(
+			g, req, req_len, resp,
+			timeout_ms ?: VIRTIO_GENIRQ_RELAY_TIMEOUT_MS, true);
+		dev_info(&g->vdev->dev,
+			 "relay completion: base=%pa status=%u ret=%d\n",
+			 &g->mmio_base,
+			 ret ? VIRTIO_GENIRQ_STATUS_IOERR :
+			 le32_to_cpu(resp->status), ret);
+	}
+	mutex_unlock(&g->lock);
+	virtio_genirq_put(g);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(virtio_genirq_relay_submit);
 
 static int virtio_genirq_submit_ops_locked(struct virtio_genirq *g,
 					   const struct virtio_genirq_ioctl_op *in_ops,
@@ -343,7 +491,8 @@ static int virtio_genirq_submit_ops_locked(struct virtio_genirq *g,
 		ops[i].arg1 = cpu_to_le64(in_ops[i].arg1);
 	}
 
-	ret = virtio_genirq_send_request(g, req, req_len, resp, timeout_ms);
+	ret = virtio_genirq_send_request(g, req, req_len, resp, timeout_ms,
+					 false);
 	g->last_ret = ret;
 	if (!ret) {
 		g->last_status = le32_to_cpu(resp->status);
@@ -938,6 +1087,20 @@ static void virtio_genirq_chrdev_unregister(struct virtio_genirq *g)
 	g->index = -1;
 }
 
+static void virtio_genirq_reset_vq(struct virtio_genirq *g)
+{
+	struct virtio_genirq_vq_cmd *cmd;
+
+	if (!g->vq)
+		return;
+
+	virtio_reset_device(g->vdev);
+	while ((cmd = virtqueue_detach_unused_buf(g->vq)))
+		virtio_genirq_cmd_put(cmd);
+	g->vdev->config->del_vqs(g->vdev);
+	g->vq = NULL;
+}
+
 static int virtio_genirq_probe(struct virtio_device *vdev)
 {
 	struct virtio_genirq *g;
@@ -956,8 +1119,8 @@ static int virtio_genirq_probe(struct virtio_device *vdev)
 	g->last_status = VIRTIO_GENIRQ_STATUS_OK;
 	mutex_init(&g->lock);
 	kref_init(&g->kref);
-	init_completion(&g->cmd_done);
 	init_waitqueue_head(&g->waitq);
+	INIT_LIST_HEAD(&g->registry_node);
 	vdev->priv = g;
 
 	g->vq = virtio_find_single_vq(vdev, virtio_genirq_vq_done, "cmd");
@@ -972,15 +1135,20 @@ static int virtio_genirq_probe(struct virtio_device *vdev)
 	if (ret)
 		goto err_reset_vq;
 
+	ret = virtio_genirq_registry_add(g);
+	if (ret)
+		goto err_chrdev;
+
 	virtio_genirq_debugfs_create(g);
-	dev_info(&vdev->dev, "virtio genirq ready at /dev/%s\n",
-		 g->miscdev.name);
+	dev_info(&vdev->dev, "virtio genirq ready at /dev/%s base=%pa\n",
+		 g->miscdev.name, &g->mmio_base);
 
 	return 0;
 
+err_chrdev:
+	virtio_genirq_chrdev_unregister(g);
 err_reset_vq:
-	vdev->config->del_vqs(vdev);
-	virtio_reset_device(vdev);
+	virtio_genirq_reset_vq(g);
 err_put:
 	vdev->priv = NULL;
 	virtio_genirq_put(g);
@@ -991,17 +1159,14 @@ static void virtio_genirq_remove(struct virtio_device *vdev)
 {
 	struct virtio_genirq *g = vdev->priv;
 
-	mutex_lock(&g->lock);
-	g->dead = true;
-	mutex_unlock(&g->lock);
+	virtio_genirq_registry_remove(g);
 	wake_up_interruptible_poll(&g->waitq, EPOLLHUP | EPOLLERR);
 	debugfs_remove_recursive(g->debugfs_dir);
 	virtio_genirq_chrdev_unregister(g);
 	mutex_lock(&g->lock);
 	virtio_genirq_free_targets_locked(g);
+	virtio_genirq_reset_vq(g);
 	mutex_unlock(&g->lock);
-	vdev->config->del_vqs(vdev);
-	virtio_reset_device(vdev);
 	vdev->priv = NULL;
 	virtio_genirq_put(g);
 }
