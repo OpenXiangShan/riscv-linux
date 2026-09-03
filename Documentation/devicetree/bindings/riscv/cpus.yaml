@@ -47,6 +47,7 @@ properties:
               - amd,mbv32
               - amd,mbv64
               - andestech,ax45mp
+              - bosc,kmh-v2
               - canaan,k210
               - sifive,bullet0
               - sifive,e5
