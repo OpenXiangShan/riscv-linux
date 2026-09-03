@@ -174,12 +174,13 @@ config VIRTIO_MMIO_CMDLINE_DEVICES
 config VIRTIO_GENIRQ
 	tristate "Virtio generic IRQ/MSI stress test driver"
 	depends on VIRTIO
-	depends on DEBUG_FS
 	depends on RISCV && RISCV_IMSIC
 	help
-	  Debugfs-only driver for the local virtio_genirq device. It allocates
-	  IMSIC-backed platform MSI vectors and asks the device to emit patterned
-	  MSI writes for interrupt stress testing.
+	  Driver for the local virtio_genirq device. It allocates IMSIC-backed
+	  platform MSI vectors, exposes them to userspace through a misc char
+	  device, and asks the virtio device to emit MSI writes for interrupt
+	  stress testing. Debugfs files are kept as a diagnostic interface when
+	  DEBUG_FS is enabled.
 
 config VIRTIO_DMA_SHARED_BUFFER
 	tristate
