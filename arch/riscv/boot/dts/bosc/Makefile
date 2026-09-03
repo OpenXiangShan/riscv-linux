@@ -17,5 +17,6 @@ dtb-$(CONFIG_SOC_XIANGSHAN) += \
 	kmh-v2-4core-uartlite.dtb \
 	kmh-v2-8core-uartlite.dtb \
 	kmh-v2-16core-uartlite.dtb \
+	kmh-v2-1core-virtio.dtb \
 
 obj-$(CONFIG_BUILTIN_DTB) += $(addsuffix .o, $(dtb-y))

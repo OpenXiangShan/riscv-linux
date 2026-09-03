@@ -643,7 +643,7 @@
 			status = "disabled";
 		};
 
-		my_virtio_blk: my_virtio_blk@310a0000 {
+		virtio0: virtio0@310a0000 {
 			compatible = "virtio,mmio";
 			reg = <0 0x310a0000 0 0x1000>;
 			interrupt-parent = <&aplic_s>;
@@ -651,11 +651,123 @@
 			status = "disabled";
 		};
 
-		my_virtio_console: my_virtio_console@31080000 {
+		virtio1: virtio1@310a1000 {
 			compatible = "virtio,mmio";
-			reg = <0 0x31080000 0 0x1000>;
+			reg = <0 0x310a1000 0 0x1000>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <16 IRQ_TYPE_EDGE_RISING>;
+			status = "disabled";
+		};
+
+		virtio2: virtio2@310a2000 {
+			compatible = "virtio,mmio";
+			reg = <0 0x310a2000 0 0x1000>;
 			interrupt-parent = <&aplic_s>;
 			interrupts = <17 IRQ_TYPE_EDGE_RISING>;
+			status = "disabled";
+		};
+
+		virtio3: virtio3@310a3000 {
+			compatible = "virtio,mmio";
+			reg = <0 0x310a3000 0 0x1000>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <18 IRQ_TYPE_EDGE_RISING>;
+			status = "disabled";
+		};
+
+		virtio4: virtio4@310a4000 {
+			compatible = "virtio,mmio";
+			reg = <0 0x310a4000 0 0x1000>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <19 IRQ_TYPE_EDGE_RISING>;
+			status = "disabled";
+		};
+
+		virtio5: virtio5@310a5000 {
+			compatible = "virtio,mmio";
+			reg = <0 0x310a5000 0 0x1000>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <20 IRQ_TYPE_EDGE_RISING>;
+			status = "disabled";
+		};
+
+		virtio6: virtio6@310a6000 {
+			compatible = "virtio,mmio";
+			reg = <0 0x310a6000 0 0x1000>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <21 IRQ_TYPE_EDGE_RISING>;
+			status = "disabled";
+		};
+
+		virtio7: virtio7@310a7000 {
+			compatible = "virtio,mmio";
+			reg = <0 0x310a7000 0 0x1000>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <22 IRQ_TYPE_EDGE_RISING>;
+			status = "disabled";
+		};
+
+		virtio8: virtio8@310a8000 {
+			compatible = "virtio,mmio";
+			reg = <0 0x310a8000 0 0x1000>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <23 IRQ_TYPE_EDGE_RISING>;
+			status = "disabled";
+		};
+
+		virtio9: virtio9@310a9000 {
+			compatible = "virtio,mmio";
+			reg = <0 0x310a9000 0 0x1000>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <24 IRQ_TYPE_EDGE_RISING>;
+			status = "disabled";
+		};
+
+		virtio10: virtio10@310aa000 {
+			compatible = "virtio,mmio";
+			reg = <0 0x310aa000 0 0x1000>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <25 IRQ_TYPE_EDGE_RISING>;
+			status = "disabled";
+		};
+
+		virtio11: virtio11@310ab000 {
+			compatible = "virtio,mmio";
+			reg = <0 0x310ab000 0 0x1000>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <26 IRQ_TYPE_EDGE_RISING>;
+			status = "disabled";
+		};
+
+		virtio12: virtio12@310ac000 {
+			compatible = "virtio,mmio";
+			reg = <0 0x310ac000 0 0x1000>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <27 IRQ_TYPE_EDGE_RISING>;
+			status = "disabled";
+		};
+
+		virtio13: virtio13@310ad000 {
+			compatible = "virtio,mmio";
+			reg = <0 0x310ad000 0 0x1000>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <28 IRQ_TYPE_EDGE_RISING>;
+			status = "disabled";
+		};
+
+		virtio14: virtio14@310ae000 {
+			compatible = "virtio,mmio";
+			reg = <0 0x310ae000 0 0x1000>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <29 IRQ_TYPE_EDGE_RISING>;
+			status = "disabled";
+		};
+
+		virtio15: virtio15@310af000 {
+			compatible = "virtio,mmio";
+			reg = <0 0x310af000 0 0x1000>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <30 IRQ_TYPE_EDGE_RISING>;
 			status = "disabled";
 		};
 	};
