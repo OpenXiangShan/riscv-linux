@@ -126,6 +126,7 @@ TARGETS += user_events
 TARGETS += vDSO
 TARGETS += mm
 TARGETS += vfio
+TARGETS += virtio_genirq
 TARGETS += x86
 TARGETS += x86/bugs
 TARGETS += zram
