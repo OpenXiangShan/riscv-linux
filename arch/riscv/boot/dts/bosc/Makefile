@@ -10,6 +10,7 @@ dtb-$(CONFIG_SOC_XIANGSHAN) += \
 	kmh-v2-2core_h64.dtb \
 	kmh-v2-2core_h64_256.dtb \
 	kmh-v2-4core.dtb \
+	kmh-v2-4core-nvme-acpi.dtb \
 	kmh-v2-8core.dtb \
 	kmh-v2-16core.dtb \
 	kmh-v2-1core-uartlite.dtb \
