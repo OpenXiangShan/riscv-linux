@@ -1,5 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 if VFIO_PLATFORM
+config VFIO_PLATFORM_VIRTIO_MMIO_RESET
+	tristate "VFIO reset support for virtio MMIO devices"
+	help
+	  Reset the virtio transport before and after platform assignment so
+	  queues and DMA stop before the IOMMU mappings are removed.
+
 config VFIO_PLATFORM_CALXEDAXGMAC_RESET
 	tristate "VFIO support for calxeda xgmac reset (DEPRECATED)"
 	help
