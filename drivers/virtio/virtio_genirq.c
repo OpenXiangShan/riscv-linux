@@ -2,6 +2,7 @@
 #include <linux/completion.h>
 #include <linux/compat.h>
 #include <linux/debugfs.h>
+#include <linux/dma-mapping.h>
 #include <linux/idr.h>
 #include <linux/interrupt.h>
 #include <linux/irqchip/riscv-imsic.h>
@@ -48,6 +49,12 @@ struct virtio_genirq_vq_cmd {
 	u8 req[];
 };
 
+struct virtio_genirq_msi_page {
+	phys_addr_t phys;
+	dma_addr_t dma;
+	bool mapped;
+};
+
 struct virtio_genirq {
 	struct virtio_device *vdev;
 	struct virtqueue *vq;
@@ -55,6 +62,7 @@ struct virtio_genirq {
 	struct kref kref;
 	struct platform_device *msi_pdev;
 	struct virtio_genirq_target_state *targets;
+	struct virtio_genirq_msi_page *msi_pages;
 	struct dentry *debugfs_dir;
 	struct miscdevice miscdev;
 	wait_queue_head_t waitq;
@@ -206,14 +214,72 @@ static void virtio_genirq_write_msi_msg(struct msi_desc *desc,
 {
 	struct virtio_genirq *g = dev_get_drvdata(desc->dev);
 	struct virtio_genirq_target_state *target;
+	u64 addr = ((u64)msg->address_hi << 32) | msg->address_lo;
+	unsigned int cpu;
 	u32 index = desc->msi_index;
 
 	if (!g || index >= g->target_count)
 		return;
 
 	target = &g->targets[index];
-	target->addr = ((u64)msg->address_hi << 32) | msg->address_lo;
+	target->addr = DMA_MAPPING_ERROR;
 	target->data = msg->data;
+	for_each_possible_cpu(cpu) {
+		struct virtio_genirq_msi_page *page = &g->msi_pages[cpu];
+
+		if (page->mapped && addr >= page->phys &&
+		    addr - page->phys < IMSIC_MMIO_PAGE_SZ) {
+			target->addr = page->dma + addr - page->phys;
+			return;
+		}
+	}
+}
+
+static void virtio_genirq_unmap_msi(struct virtio_genirq *g)
+{
+	unsigned int cpu;
+
+	if (!g->msi_pages)
+		return;
+	for_each_possible_cpu(cpu) {
+		struct virtio_genirq_msi_page *page = &g->msi_pages[cpu];
+
+		if (page->mapped)
+			dma_unmap_resource(g->vdev->dev.parent, page->dma,
+					   IMSIC_MMIO_PAGE_SZ, DMA_FROM_DEVICE, 0);
+	}
+	kfree(g->msi_pages);
+	g->msi_pages = NULL;
+}
+
+static int virtio_genirq_map_msi(struct virtio_genirq *g)
+{
+	const struct imsic_global_config *config = imsic_get_global_config();
+	struct device *dev = g->vdev->dev.parent;
+	unsigned int cpu;
+
+	if (!config)
+		return -ENODEV;
+	g->msi_pages = kcalloc(nr_cpu_ids, sizeof(*g->msi_pages), GFP_KERNEL);
+	if (!g->msi_pages)
+		return -ENOMEM;
+	/* Pre-map all CPU files so affinity callbacks never allocate or sleep. */
+	for_each_possible_cpu(cpu) {
+		struct virtio_genirq_msi_page *page = &g->msi_pages[cpu];
+		struct imsic_local_config *local = per_cpu_ptr(config->local, cpu);
+
+		if (!local->msi_pa)
+			continue;
+		page->phys = local->msi_pa;
+		page->dma = dma_map_resource(dev, page->phys, IMSIC_MMIO_PAGE_SZ,
+					     DMA_FROM_DEVICE, 0);
+		if (dma_mapping_error(dev, page->dma)) {
+			virtio_genirq_unmap_msi(g);
+			return -EIO;
+		}
+		page->mapped = true;
+	}
+	return 0;
 }
 
 static void virtio_genirq_free_targets_locked(struct virtio_genirq *g)
@@ -232,6 +298,7 @@ static void virtio_genirq_free_targets_locked(struct virtio_genirq *g)
 		platform_device_unregister(g->msi_pdev);
 		g->msi_pdev = NULL;
 	}
+	virtio_genirq_unmap_msi(g);
 
 	kfree(g->targets);
 	g->targets = NULL;
@@ -259,6 +326,9 @@ static int virtio_genirq_alloc_targets_locked(struct virtio_genirq *g,
 	g->targets = kcalloc(count, sizeof(*g->targets), GFP_KERNEL);
 	if (!g->targets)
 		return -ENOMEM;
+	ret = virtio_genirq_map_msi(g);
+	if (ret)
+		goto err_free_targets;
 
 	g->msi_pdev = platform_device_alloc("virtio_genirq_msi",
 					       PLATFORM_DEVID_AUTO);
@@ -299,17 +369,18 @@ static int virtio_genirq_alloc_targets_locked(struct virtio_genirq *g,
 		}
 
 		get_cached_msi_msg(g->targets[i].virq, &msg);
-		if (!g->targets[i].addr) {
-			g->targets[i].addr = ((u64)msg.address_hi << 32) |
-					     msg.address_lo;
-			g->targets[i].data = msg.data;
-		}
+		virtio_genirq_write_msi_msg(irq_get_msi_desc(g->targets[i].virq),
+					    &msg);
 
 		ret = request_irq(g->targets[i].virq, virtio_genirq_msi_handler,
 				  0, "virtio_genirq", &g->targets[i]);
 		if (ret)
 			goto err_free_irqs;
 		g->targets[i].requested = true;
+		if (g->targets[i].addr == DMA_MAPPING_ERROR) {
+			ret = -EIO;
+			goto err_free_irqs;
+		}
 	}
 
 	return 0;
@@ -331,6 +402,7 @@ err_put_platform:
 	platform_device_put(g->msi_pdev);
 	g->msi_pdev = NULL;
 err_free_targets:
+	virtio_genirq_unmap_msi(g);
 	kfree(g->targets);
 	g->targets = NULL;
 	return ret;
@@ -350,7 +422,7 @@ static void virtio_genirq_vq_done(struct virtqueue *vq)
 
 static int virtio_genirq_send_request(struct virtio_genirq *g, const void *req,
 				      u32 req_len, struct virtio_genirq_resp *resp,
-				      u32 timeout_ms, bool relay)
+				      u32 timeout_ms)
 {
 	struct virtio_genirq_vq_cmd *cmd;
 	struct scatterlist out_sg, in_sg;
@@ -375,9 +447,6 @@ static int virtio_genirq_send_request(struct virtio_genirq *g, const void *req,
 	}
 
 	virtqueue_kick(g->vq);
-	if (relay)
-		dev_info(&g->vdev->dev, "relay kick: base=%pa\n",
-			 &g->mmio_base);
 	timeout = msecs_to_jiffies(timeout_ms ?: 5000);
 	if (!wait_for_completion_timeout(&cmd->done, timeout)) {
 		ret = -ETIMEDOUT;
@@ -416,18 +485,9 @@ int virtio_genirq_relay_submit(u64 mmio_base, const void *req, u32 req_len,
 	if (g->dead || !g->vq) {
 		ret = -ESHUTDOWN;
 	} else {
-		dev_info(&g->vdev->dev,
-			 "relay submit: base=%pa req_len=%u timeout_ms=%u\n",
-			 &g->mmio_base, req_len,
-			 timeout_ms ?: VIRTIO_GENIRQ_RELAY_TIMEOUT_MS);
 		ret = virtio_genirq_send_request(
 			g, req, req_len, resp,
-			timeout_ms ?: VIRTIO_GENIRQ_RELAY_TIMEOUT_MS, true);
-		dev_info(&g->vdev->dev,
-			 "relay completion: base=%pa status=%u ret=%d\n",
-			 &g->mmio_base,
-			 ret ? VIRTIO_GENIRQ_STATUS_IOERR :
-			 le32_to_cpu(resp->status), ret);
+			timeout_ms ?: VIRTIO_GENIRQ_RELAY_TIMEOUT_MS);
 	}
 	mutex_unlock(&g->lock);
 	virtio_genirq_put(g);
@@ -491,8 +551,7 @@ static int virtio_genirq_submit_ops_locked(struct virtio_genirq *g,
 		ops[i].arg1 = cpu_to_le64(in_ops[i].arg1);
 	}
 
-	ret = virtio_genirq_send_request(g, req, req_len, resp, timeout_ms,
-					 false);
+	ret = virtio_genirq_send_request(g, req, req_len, resp, timeout_ms);
 	g->last_ret = ret;
 	if (!ret) {
 		g->last_status = le32_to_cpu(resp->status);
