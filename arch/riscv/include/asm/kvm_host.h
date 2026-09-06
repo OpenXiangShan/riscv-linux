@@ -31,6 +31,9 @@
 #ifdef CONFIG_RISCV_VIRTIO_GENIRQ_KVM
 #include <asm/kvm_genirq.h>
 #endif
+#ifdef CONFIG_RISCV_VIRTIO_IOMMU_KVM
+#include <asm/kvm_virtio_iommu.h>
+#endif
 
 #define KVM_MAX_VCPUS			1024
 
@@ -122,6 +125,9 @@ struct kvm_arch {
 #endif
 #ifdef CONFIG_RISCV_VIRTIO_GENIRQ_KVM
 	struct kvm_genirq genirq;
+#endif
+#ifdef CONFIG_RISCV_VIRTIO_IOMMU_KVM
+	struct kvm_virtio_iommu virtio_iommu;
 #endif
 };
 

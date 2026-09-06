@@ -832,6 +832,10 @@ config RISCV_VIRTIO_GENIRQ_KVM
 	default y if KVM && RISCV_IMSIC
 	select NEED_KVM_DIRTY_RING_WITH_BITMAP
 
+config RISCV_VIRTIO_IOMMU_KVM
+	bool
+	default y if KVM && RISCV_IMSIC
+
 config RISCV_ISA_ZICBOM
 	bool "Zicbom extension support for non-coherent DMA operation"
 	depends on MMU
