@@ -790,6 +790,10 @@ void kvm_riscv_vcpu_aia_imsic_release(struct kvm_vcpu *vcpu)
 
 	/* Read and clear IMSIC VS-file details */
 	write_lock_irqsave(&imsic->vsfile_lock, flags);
+	if (WARN_ON(kvm_riscv_aia_dma_update(vcpu, 0))) {
+		write_unlock_irqrestore(&imsic->vsfile_lock, flags);
+		return;
+	}
 	old_vsfile_hgei = imsic->vsfile_hgei;
 	old_vsfile_cpu = imsic->vsfile_cpu;
 	imsic->vsfile_cpu = imsic->vsfile_hgei = -1;
@@ -1024,6 +1028,12 @@ int kvm_riscv_vcpu_aia_imsic_update(struct kvm_vcpu *vcpu)
 				    true, true);
 	if (ret)
 		goto fail_free_vsfile_hgei;
+
+	ret = kvm_riscv_aia_dma_update(vcpu, new_vsfile_pa);
+	if (ret) {
+		kvm_riscv_mmu_iounmap(kvm, vaia->imsic_addr, IMSIC_MMIO_PAGE_SZ);
+		goto fail_free_vsfile_hgei;
+	}
 
 	/* Update new IMSIC VS-file details in IMSIC context */
 	write_lock_irqsave(&imsic->vsfile_lock, flags);

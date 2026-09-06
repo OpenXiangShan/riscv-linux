@@ -53,6 +53,7 @@ struct vfio_platform_device {
 	const char			*acpihid;
 	struct module			*reset_module;
 	struct device			*device;
+	void (*aia_dma_detach)(struct kvm *kvm, struct device *dev);
 
 	/*
 	 * These fields should be filled by the bus specific binder

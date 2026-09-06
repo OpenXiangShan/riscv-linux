@@ -9,9 +9,11 @@
 #include <linux/device.h>
 #include <linux/acpi.h>
 #include <linux/iommu.h>
+#include <linux/kvm_riscv_aia_dma.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/slab.h>
 #include <linux/types.h>
 #include <linux/uaccess.h>
@@ -214,6 +216,52 @@ static int vfio_platform_call_reset(struct vfio_platform_device *vdev,
 	return -EINVAL;
 }
 
+static int vfio_platform_aia_dma_attach(struct vfio_platform_device *vdev)
+{
+#if IS_ENABLED(CONFIG_RISCV_KVM_AIA_DMA)
+	int (*attach)(struct kvm *, struct device *);
+	int ret;
+#endif
+
+	if (!device_property_read_bool(vdev->device, "bosc,aia-msi-dma"))
+		return 0;
+	if (!vfio_platform_has_reset(vdev))
+		return -EOPNOTSUPP;
+#if IS_ENABLED(CONFIG_RISCV_KVM_AIA_DMA)
+	if (!vdev->vdev.kvm)
+		return -EINVAL;
+	vdev->aia_dma_detach = symbol_get(kvm_riscv_aia_dma_detach);
+	if (!vdev->aia_dma_detach)
+		return -EOPNOTSUPP;
+	attach = symbol_get(kvm_riscv_aia_dma_attach);
+	if (!attach) {
+		ret = -EOPNOTSUPP;
+		goto put_detach;
+	}
+	ret = attach(vdev->vdev.kvm, vdev->device);
+	symbol_put(kvm_riscv_aia_dma_attach);
+	if (!ret)
+		return 0;
+put_detach:
+	symbol_put(kvm_riscv_aia_dma_detach);
+	vdev->aia_dma_detach = NULL;
+	return ret;
+#else
+	return -EOPNOTSUPP;
+#endif
+}
+
+static void vfio_platform_aia_dma_detach(struct vfio_platform_device *vdev)
+{
+#if IS_ENABLED(CONFIG_RISCV_KVM_AIA_DMA)
+	if (vdev->aia_dma_detach) {
+		vdev->aia_dma_detach(vdev->vdev.kvm, vdev->device);
+		symbol_put(kvm_riscv_aia_dma_detach);
+		vdev->aia_dma_detach = NULL;
+	}
+#endif
+}
+
 void vfio_platform_close_device(struct vfio_device *core_vdev)
 {
 	struct vfio_platform_device *vdev =
@@ -228,6 +276,7 @@ void vfio_platform_close_device(struct vfio_device *core_vdev)
 			"reset driver is required and reset call failed in release (%d) %s\n",
 			ret, extra_dbg ? extra_dbg : "");
 	}
+	vfio_platform_aia_dma_detach(vdev);
 	pm_runtime_put(vdev->device);
 	vfio_platform_regions_cleanup(vdev);
 	vfio_platform_irq_cleanup(vdev);
@@ -259,6 +308,11 @@ int vfio_platform_open_device(struct vfio_device *core_vdev)
 			vdev->device,
 			"reset driver is required and reset call failed in open (%d) %s\n",
 			ret, extra_dbg ? extra_dbg : "");
+		goto err_rst;
+	}
+	ret = vfio_platform_aia_dma_attach(vdev);
+	if (ret) {
+		dev_err(vdev->device, "AIA DMA attachment failed (%d)\n", ret);
 		goto err_rst;
 	}
 	return 0;

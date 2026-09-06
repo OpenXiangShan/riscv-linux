@@ -17,6 +17,14 @@ menuconfig VIRTUALIZATION
 
 if VIRTUALIZATION
 
+config RISCV_KVM_AIA_DMA
+	bool "KVM AIA DMA mappings for VFIO platform devices"
+	depends on KVM && IOMMU_API
+	default y
+	help
+	  Map guest IMSIC pages to hardware VS interrupt files in the IOMMU
+	  domain of assigned platform devices marked bosc,aia-msi-dma.
+
 config KVM
 	tristate "Kernel-based Virtual Machine (KVM) support"
 	depends on RISCV_SBI && MMU

@@ -60,6 +60,8 @@ struct kvm_vcpu_aia_csr {
 };
 
 struct kvm_vcpu_aia {
+	/* Hardware page published to assigned-device IOMMU domains. */
+	phys_addr_t	dma_pa;
 	/* CPU AIA CSR context of Guest VCPU */
 	struct kvm_vcpu_aia_csr guest_csr;
 
@@ -92,6 +94,16 @@ void kvm_riscv_vcpu_aia_imsic_load(struct kvm_vcpu *vcpu, int cpu);
 void kvm_riscv_vcpu_aia_imsic_put(struct kvm_vcpu *vcpu);
 void kvm_riscv_vcpu_aia_imsic_release(struct kvm_vcpu *vcpu);
 int kvm_riscv_vcpu_aia_imsic_update(struct kvm_vcpu *vcpu);
+
+#ifdef CONFIG_RISCV_KVM_AIA_DMA
+int kvm_riscv_aia_dma_update(struct kvm_vcpu *vcpu, phys_addr_t hpa);
+#else
+static inline int kvm_riscv_aia_dma_update(struct kvm_vcpu *vcpu,
+					 phys_addr_t hpa)
+{
+	return 0;
+}
+#endif
 
 #define KVM_RISCV_AIA_IMSIC_TOPEI	(ISELECT_MASK + 1)
 int kvm_riscv_vcpu_aia_imsic_rmw(struct kvm_vcpu *vcpu, unsigned long isel,

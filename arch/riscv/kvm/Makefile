@@ -13,6 +13,7 @@ obj-$(CONFIG_KVM) += kvm.o
 kvm-y += aia.o
 kvm-y += aia_aplic.o
 kvm-y += aia_device.o
+kvm-$(CONFIG_RISCV_KVM_AIA_DMA) += aia_dma.o
 kvm-y += aia_imsic.o
 kvm-y += gstage.o
 kvm-$(CONFIG_RISCV_VIRTIO_GENIRQ_KVM) += genirq.o
