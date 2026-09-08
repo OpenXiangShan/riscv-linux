@@ -65,6 +65,13 @@ int kvm_arch_init_vm(struct kvm *kvm, unsigned long type)
 	return 0;
 }
 
+void kvm_arch_pre_destroy_vm(struct kvm *kvm)
+{
+#ifdef CONFIG_RISCV_VIRTIO_GENIRQ_KVM
+	kvm_riscv_genirq_pre_destroy(kvm);
+#endif
+}
+
 void kvm_arch_destroy_vm(struct kvm *kvm)
 {
 	kvm_destroy_vcpus(kvm);

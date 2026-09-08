@@ -3,7 +3,9 @@
 #define __KVM_RISCV_GENIRQ_H
 
 #include <linux/kvm_types.h>
+#include <linux/list.h>
 #include <linux/mutex.h>
+#include <linux/workqueue.h>
 #include <kvm/iodev.h>
 
 struct kvm_genirq_vq {
@@ -23,7 +25,14 @@ struct kvm_genirq {
 	void __iomem *backing_base;
 	struct kvm_io_device iodev;
 	struct mutex lock;
+	struct delayed_work relay_work;
+	struct list_head relay_pending;
+	bool relay_work_active;
+	bool relay_write_active;
+	bool stopping;
+	bool created;
 	bool initialized;
+	u32 relay_delay_ms;
 
 	u32 device_features_sel;
 	u32 driver_features_sel;
@@ -44,5 +53,6 @@ struct kvm_genirq {
 };
 
 int kvm_riscv_genirq_init(void);
+void kvm_riscv_genirq_pre_destroy(struct kvm *kvm);
 
 #endif /* __KVM_RISCV_GENIRQ_H */

@@ -2,10 +2,12 @@
 #include <linux/align.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
+#include <linux/kthread.h>
 #include <linux/kvm_host.h>
 #include <linux/limits.h>
 #include <linux/mutex.h>
 #include <linux/overflow.h>
+#include <linux/sched/mm.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/virtio_genirq.h>
@@ -44,7 +46,25 @@ struct kvm_genirq_chain {
 	struct kvm_genirq_iov wiov[VIRTIO_GENIRQ_QUEUE_SIZE];
 };
 
+struct kvm_genirq_pending {
+	struct list_head node;
+	struct kvm *kvm;
+	struct kvm_genirq_chain *chain;
+	void *req;
+	u32 req_len;
+	u32 nr_wiov;
+	u16 head;
+};
+
 static DEFINE_MUTEX(kvm_genirq_backing_lock);
+
+bool kvm_arch_allow_write_without_running_vcpu(struct kvm *kvm)
+{
+	struct kvm_genirq *g = &kvm->arch.genirq;
+
+	return READ_ONCE(g->relay_write_active) &&
+	       (!kvm->dirty_ring_size || kvm->dirty_ring_with_bitmap);
+}
 
 static gpa_t kvm_genirq_vring_base(struct kvm_genirq *g)
 {
@@ -588,14 +608,17 @@ static void kvm_genirq_pulse_irq(struct kvm *kvm, struct kvm_genirq *g)
 }
 
 static int kvm_genirq_process_one(struct kvm *kvm, struct kvm_genirq *g,
-				  u16 head)
+				  u16 head, bool *completed)
 {
+	struct virtio_genirq_req_hdr hdr;
+	struct kvm_genirq_pending *pending;
 	struct kvm_genirq_chain *chain;
 	struct virtio_genirq_resp resp;
 	u32 nr_riov, nr_wiov, req_len, resp_len;
 	void *req;
 	int ret;
 
+	*completed = true;
 	chain = kzalloc(sizeof(*chain), GFP_KERNEL);
 	if (!chain)
 		return -ENOMEM;
@@ -617,9 +640,45 @@ static int kvm_genirq_process_one(struct kvm *kvm, struct kvm_genirq *g,
 		resp.status = cpu_to_le32(VIRTIO_GENIRQ_STATUS_IOERR);
 		resp.error_op = cpu_to_le32(UINT_MAX);
 	} else {
+		if (g->relay_delay_ms && req_len >= sizeof(hdr)) {
+			memcpy(&hdr, req, sizeof(hdr));
+			if (le32_to_cpu(hdr.magic) == VIRTIO_GENIRQ_REQ_MAGIC &&
+			    le16_to_cpu(hdr.version) == VIRTIO_GENIRQ_VERSION &&
+			    le16_to_cpu(hdr.opcode) == VIRTIO_GENIRQ_CMD_RUN) {
+				pending = kzalloc(sizeof(*pending), GFP_KERNEL);
+				if (pending) {
+					pending->kvm = kvm;
+					pending->chain = chain;
+					pending->req = req;
+					pending->req_len = req_len;
+					pending->nr_wiov = nr_wiov;
+					pending->head = head;
+					list_add_tail(&pending->node,
+						      &g->relay_pending);
+					if (!g->relay_work_active) {
+						g->relay_work_active = true;
+						queue_delayed_work(
+							system_unbound_wq,
+							&g->relay_work,
+							msecs_to_jiffies(
+								g->relay_delay_ms));
+					}
+					*completed = false;
+					return 0;
+				}
+
+				memset(&resp, 0, sizeof(resp));
+				resp.status = cpu_to_le32(
+					VIRTIO_GENIRQ_STATUS_IOERR);
+				resp.error_op = cpu_to_le32(UINT_MAX);
+				g->total_errors++;
+				goto complete;
+			}
+		}
 		kvm_genirq_handle_request(kvm, g, req, req_len, &resp);
 	}
 
+complete:
 	resp_len = kvm_genirq_copy_to_iov(kvm, chain->wiov, nr_wiov, &resp,
 					       sizeof(resp));
 	kfree(req);
@@ -647,6 +706,7 @@ static int kvm_genirq_process_vq(struct kvm *kvm, struct kvm_genirq *g)
 
 	while (g->vq.last_avail_idx != avail_idx) {
 		__le16 le_head;
+		bool completed;
 		u16 head;
 		int ret;
 
@@ -656,17 +716,79 @@ static int kvm_genirq_process_vq(struct kvm *kvm, struct kvm_genirq *g)
 			return -EFAULT;
 
 		head = le16_to_cpu(le_head);
-		ret = kvm_genirq_process_one(kvm, g, head);
+		ret = kvm_genirq_process_one(kvm, g, head, &completed);
 		if (ret)
 			return ret;
 		g->vq.last_avail_idx++;
-		used = true;
+		used |= completed;
 	}
 
 	if (used)
 		kvm_genirq_pulse_irq(kvm, g);
 
 	return 0;
+}
+
+static void kvm_genirq_relay_work(struct work_struct *work)
+{
+	struct kvm_genirq *g = container_of(to_delayed_work(work),
+					    struct kvm_genirq, relay_work);
+	struct kvm_genirq_pending *pending;
+	struct virtio_genirq_resp resp;
+	u32 resp_len;
+	int srcu_idx;
+
+	mutex_lock(&g->lock);
+	if (g->stopping || list_empty(&g->relay_pending)) {
+		g->relay_work_active = false;
+		mutex_unlock(&g->lock);
+		return;
+	}
+
+	pending = list_first_entry(&g->relay_pending,
+				   struct kvm_genirq_pending, node);
+	list_del(&pending->node);
+	if (!mmget_not_zero(pending->kvm->mm))
+		goto out_free;
+
+	kvm_genirq_handle_request(pending->kvm, g, pending->req,
+				  pending->req_len, &resp);
+	kthread_use_mm(pending->kvm->mm);
+	WRITE_ONCE(g->relay_write_active, true);
+	srcu_idx = srcu_read_lock(&pending->kvm->srcu);
+	resp_len = kvm_genirq_copy_to_iov(pending->kvm, pending->chain->wiov,
+					 pending->nr_wiov, &resp, sizeof(resp));
+	if (!kvm_genirq_add_used(pending->kvm, g, pending->head, resp_len))
+		kvm_genirq_pulse_irq(pending->kvm, g);
+	srcu_read_unlock(&pending->kvm->srcu, srcu_idx);
+	WRITE_ONCE(g->relay_write_active, false);
+	kthread_unuse_mm(pending->kvm->mm);
+	mmput(pending->kvm->mm);
+
+out_free:
+	if (!g->stopping && !list_empty(&g->relay_pending)) {
+		queue_delayed_work(system_unbound_wq, &g->relay_work,
+				   msecs_to_jiffies(g->relay_delay_ms));
+	} else {
+		g->relay_work_active = false;
+	}
+	mutex_unlock(&g->lock);
+
+	kfree(pending->req);
+	kfree(pending->chain);
+	kfree(pending);
+}
+
+static void kvm_genirq_purge_pending_locked(struct kvm_genirq *g)
+{
+	struct kvm_genirq_pending *pending, *tmp;
+
+	list_for_each_entry_safe(pending, tmp, &g->relay_pending, node) {
+		list_del(&pending->node);
+		kfree(pending->req);
+		kfree(pending->chain);
+		kfree(pending);
+	}
 }
 
 static int kvm_genirq_config_read(struct kvm_genirq *g, u32 off, int len,
@@ -859,9 +981,11 @@ static int kvm_genirq_mmio_write(struct kvm_vcpu *vcpu,
 		break;
 	case VIRTIO_MMIO_QUEUE_NOTIFY:
 		if (v == VIRTIO_GENIRQ_CMD_QUEUE) {
-			pr_info("kvm-genirq: queue notify: backend=relay base=%pa "
-				"vq_pfn=0x%x vq_num=%u\n",
-				&g->backing_addr, g->vq.pfn, g->vq.num);
+			pr_info("kvm-genirq: queue notify: backend=relay mode=%s "
+				"delay_ms=%u base=%pa vq_pfn=0x%x vq_num=%u\n",
+				g->relay_delay_ms ? "deferred" : "sync",
+				g->relay_delay_ms, &g->backing_addr,
+				g->vq.pfn, g->vq.num);
 			kvm_genirq_process_vq(kvm, g);
 		}
 		break;
@@ -870,6 +994,9 @@ static int kvm_genirq_mmio_write(struct kvm_vcpu *vcpu,
 		break;
 	case VIRTIO_MMIO_STATUS:
 		if (!v) {
+			if (cancel_delayed_work(&g->relay_work))
+				g->relay_work_active = false;
+			kvm_genirq_purge_pending_locked(g);
 			memset(&g->vq, 0, sizeof(g->vq));
 			g->guest_page_size = 0;
 			g->queue_sel = 0;
@@ -897,14 +1024,42 @@ static int kvm_genirq_create(struct kvm_device *dev, u32 type)
 {
 	struct kvm_genirq *g = &dev->kvm->arch.genirq;
 
+	if (g->created)
+		return -EEXIST;
+
 	mutex_init(&g->lock);
+	INIT_DELAYED_WORK(&g->relay_work, kvm_genirq_relay_work);
+	INIT_LIST_HEAD(&g->relay_pending);
+	g->stopping = false;
+	g->created = true;
 	return 0;
+}
+
+void kvm_riscv_genirq_pre_destroy(struct kvm *kvm)
+{
+	struct kvm_genirq *g = &kvm->arch.genirq;
+
+	if (!g->created)
+		return;
+
+	mutex_lock(&g->lock);
+	g->stopping = true;
+	mutex_unlock(&g->lock);
+
+	cancel_delayed_work_sync(&g->relay_work);
+
+	mutex_lock(&g->lock);
+	kvm_genirq_purge_pending_locked(g);
+	g->relay_work_active = false;
+	mutex_unlock(&g->lock);
 }
 
 static void kvm_genirq_destroy(struct kvm_device *dev)
 {
 	struct kvm *kvm = dev->kvm;
 	struct kvm_genirq *g = &kvm->arch.genirq;
+
+	kvm_riscv_genirq_pre_destroy(kvm);
 
 	mutex_lock(&g->lock);
 	if (g->initialized) {
@@ -917,7 +1072,9 @@ static void kvm_genirq_destroy(struct kvm_device *dev)
 		iounmap(g->backing_base);
 		g->backing_base = NULL;
 	}
+	g->created = false;
 	mutex_unlock(&g->lock);
+	kfree(dev);
 }
 
 static int kvm_genirq_do_init(struct kvm_device *dev)
@@ -1015,6 +1172,18 @@ static int kvm_genirq_set_attr(struct kvm_device *dev,
 			break;
 		}
 		break;
+	case KVM_DEV_RISCV_GENIRQ_GRP_RELAY:
+		if (attr->attr != KVM_DEV_RISCV_GENIRQ_RELAY_DELAY_MS) {
+			ret = -ENXIO;
+		} else if (value > KVM_DEV_RISCV_GENIRQ_RELAY_DELAY_MS_MAX) {
+			ret = -EINVAL;
+		} else if (value && dev->kvm->dirty_ring_size &&
+			   !dev->kvm->dirty_ring_with_bitmap) {
+			ret = -EOPNOTSUPP;
+		} else {
+			g->relay_delay_ms = value;
+		}
+		break;
 	default:
 		ret = -ENXIO;
 		break;
@@ -1064,6 +1233,12 @@ static int kvm_genirq_get_attr(struct kvm_device *dev,
 			break;
 		}
 		break;
+	case KVM_DEV_RISCV_GENIRQ_GRP_RELAY:
+		if (attr->attr == KVM_DEV_RISCV_GENIRQ_RELAY_DELAY_MS)
+			value = g->relay_delay_ms;
+		else
+			ret = -ENXIO;
+		break;
 	default:
 		ret = -ENXIO;
 		break;
@@ -1089,6 +1264,10 @@ static int kvm_genirq_has_attr(struct kvm_device *dev,
 		break;
 	case KVM_DEV_RISCV_GENIRQ_GRP_CTRL:
 		if (attr->attr == KVM_DEV_RISCV_GENIRQ_CTRL_INIT)
+			return 0;
+		break;
+	case KVM_DEV_RISCV_GENIRQ_GRP_RELAY:
+		if (attr->attr == KVM_DEV_RISCV_GENIRQ_RELAY_DELAY_MS)
 			return 0;
 		break;
 	default:

@@ -830,6 +830,7 @@ config RISCV_DEBUG_PRINT_KVM
 config RISCV_VIRTIO_GENIRQ_KVM
 	bool
 	default y if KVM && RISCV_IMSIC
+	select NEED_KVM_DIRTY_RING_WITH_BITMAP
 
 config RISCV_ISA_ZICBOM
 	bool "Zicbom extension support for non-coherent DMA operation"
