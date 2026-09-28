@@ -1488,7 +1488,7 @@ static int riscv_iommu_attach_paging_domain(struct iommu_domain *iommu_domain,
 	if (domain->msi_root) {
 		dc.msiptp = virt_to_pfn(domain->msi_root) |
 			    FIELD_PREP(RISCV_IOMMU_DC_MSIPTP_MODE,
-				       RISCV_IOMMU_DC_MSIPTP_MODE_FLAT);
+				       RISCV_IOMMU_DC_MSIPTP_MODE_OFF);
 		dc.msi_addr_mask = domain->msi_addr_mask;
 		dc.msi_addr_pattern = domain->msi_addr_pattern;
 	}
