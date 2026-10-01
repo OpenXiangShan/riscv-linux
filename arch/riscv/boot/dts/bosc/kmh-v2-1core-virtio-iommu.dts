@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/* Copyright (c) 2023-2024 BOSC */
+
+#include "kmh-v2-1core-virtio.dts"
+
+&virtio0 {
+	#iommu-cells = <1>;
+	device-id = <23>;
+};
+
+&virtio1 {
+	iommus = <&virtio0 0x10>;
+};
