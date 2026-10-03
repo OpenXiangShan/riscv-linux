@@ -237,6 +237,26 @@ bool kvm_riscv_vcpu_hmode_active(struct kvm_vcpu *vcpu)
 	return vcpu->kvm->arch.nested && vcpu->arch.hmode.active;
 }
 
+void kvm_riscv_vcpu_hmode_sync_fs_vs(struct kvm_vcpu *vcpu)
+{
+	unsigned long status = vcpu->arch.guest_context.sstatus;
+	struct kvm_vcpu_hmode_vs *hs = &vcpu->arch.hmode.hs;
+
+	if (!kvm_riscv_vcpu_hmode_active(vcpu))
+		return;
+
+	/*
+	 * HS and VS share the FP/vector register file.  Hardware marks both
+	 * status banks dirty when L2 changes it, but L1's HS bank is in memory.
+	 * Reflect the physical HS dirty bits before vcpu_put() can clear them,
+	 * so L1 KVM saves the modified registers when it regains control.
+	 */
+	if ((status & SR_FS) == SR_FS_DIRTY && (hs->vsstatus & SR_FS))
+		hs->vsstatus |= SR_FS_DIRTY;
+	if ((status & SR_VS) == SR_VS_DIRTY && (hs->vsstatus & SR_VS))
+		hs->vsstatus |= SR_VS_DIRTY;
+}
+
 u64 kvm_riscv_vcpu_hmode_henvcfg(struct kvm_vcpu *vcpu)
 {
 	u64 root = vcpu->arch.cfg.henvcfg;

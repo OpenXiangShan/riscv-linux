@@ -677,6 +677,155 @@ static void test_aia_context(void)
 	kvm_vm_free(vm);
 }
 
+/* HS/VS share registers; L2 writes must dirty the software HS status bank. */
+static unsigned long fp_vector_stage;
+static volatile unsigned long fp_vector_seen[2] __attribute__((used));
+extern void fp_vector_enter_l2(void);
+extern char fp_vector_return[];
+
+asm(
+".pushsection .text\n"
+".option push\n"
+".option arch, +v\n"
+".balign 4\n"
+".global fp_vector_enter_l2\n"
+"fp_vector_enter_l2:\n"
+"  la t0, 1f\n"
+"  csrw sepc, t0\n"
+"  li t0, 0x180\n"
+"  csrs 0x600, t0\n"
+"  li t0, 0x100\n"
+"  csrs sstatus, t0\n"
+"  sret\n"
+"1: la t1, fp_vector_seen\n"
+"  fmv.x.d t0, f0\n"
+"  sd t0, 0(t1)\n"
+"  vmv.x.s t0, v0\n"
+"  sd t0, 8(t1)\n"
+"  li t0, 0x5678\n"
+"  fmv.d.x f0, t0\n"
+"  vmv.v.x v0, t0\n"
+"  li t0, 5\n"
+"  csrw vcsr, t0\n"
+/* Disabling VS/FS must not hide the dirty shared state from L1. */
+"  li t0, 0x6600\n"
+"  csrc sstatus, t0\n"
+"  la t1, fp_vector_stage\n"
+"  li t0, 1\n"
+"  sd t0, 0(t1)\n"
+"  fence rw, rw\n"
+"2: ld t0, 0(t1)\n"
+"  li t2, 2\n"
+"  bne t0, t2, 2b\n"
+"  ebreak\n"
+"3: j 3b\n"
+".global fp_vector_return\n"
+"fp_vector_return:\n"
+"  ret\n"
+".option pop\n"
+".popsection\n"
+);
+
+static void fp_vector_trap(struct pt_regs *regs)
+{
+	GUEST_ASSERT_EQ(regs->cause, EXC_BREAKPOINT);
+	GUEST_ASSERT_EQ(regs->status & SR_FS, SR_FS_DIRTY);
+	GUEST_ASSERT_EQ(regs->status & SR_VS, SR_VS_DIRTY);
+	GUEST_ASSERT_EQ(csr_read(CSR_VSSTATUS) & (SR_FS | SR_VS), 0);
+	csr_clear(CSR_HSTATUS, HSTATUS_SPV);
+	regs->status |= SR_SPP;
+	regs->epc = (unsigned long)fp_vector_return;
+}
+
+static void guest_fp_vector(void)
+{
+	unsigned long fp, vector;
+	int i;
+
+	csr_write(CSR_HEDELEG, 0);
+	csr_write(CSR_HGATP, 0);
+	csr_write(CSR_VSATP, csr_read(CSR_SATP));
+	csr_write(CSR_VSSTATUS, SR_SPP | SR_SPIE | SR_FS_CLEAN | SR_VS_CLEAN);
+	csr_set(CSR_SSTATUS, SR_FS | SR_VS);
+	asm volatile(".option push\n.option arch, +v\n"
+		     "fmv.d.x f0, %0\n"
+		     "vsetivli zero, 1, e64, m1, tu, mu\n"
+		     "vmv.v.x v0, %0\n.option pop"
+		     : : "r" (0x1234UL) : "f0", "memory");
+	csr_clear(CSR_SSTATUS, SR_FS | SR_VS);
+	csr_set(CSR_SSTATUS, SR_FS_CLEAN | SR_VS_CLEAN);
+	fp_vector_enter_l2();
+	GUEST_ASSERT_EQ(fp_vector_seen[0], 0x1234);
+	GUEST_ASSERT_EQ(fp_vector_seen[1], 0x1234);
+	for (i = 0; i < 2; i++) {
+		asm volatile(".option push\n.option arch, +v\n"
+			     "fmv.x.d %0, f0\nvmv.x.s %1, v0\n.option pop"
+			     : "=r" (fp), "=r" (vector));
+		GUEST_ASSERT_EQ(fp, 0x5678);
+		GUEST_ASSERT_EQ(vector, 0x5678);
+		GUEST_ASSERT_EQ(csr_read(CSR_VL), 1);
+		GUEST_ASSERT_EQ(csr_read(CSR_VTYPE), 24);
+		GUEST_ASSERT_EQ(csr_read(CSR_VCSR), 5);
+		GUEST_SYNC(i);
+	}
+	GUEST_DONE();
+}
+
+static void test_fp_vector(void)
+{
+	struct kvm_vm *vm = vm_create(1);
+	struct kvm_vcpu *vcpu;
+	struct sigaction sa = { .sa_handler = aia_context_alarm }, old_sa;
+	struct itimerval timer = { .it_interval.tv_usec = 50000,
+				  .it_value.tv_usec = 50000 };
+	struct itimerval stopped = {};
+	unsigned long *stage;
+	struct ucall uc;
+	bool interrupted_l2 = false;
+	int ret, syncs = 0;
+
+	vm_enable_cap(vm, KVM_CAP_RISCV_NESTED, 0);
+	vcpu = vm_vcpu_add(vm, 0, guest_fp_vector);
+	if (!__vcpu_has_isa_ext(vcpu, KVM_RISCV_ISA_EXT_V) ||
+	    !__vcpu_has_isa_ext(vcpu, KVM_RISCV_ISA_EXT_D)) {
+		print_skip("nested FP/vector context test needs D and V");
+		kvm_vm_free(vm);
+		return;
+	}
+	vm_init_vector_tables(vm);
+	vcpu_init_vector_tables(vcpu);
+	vm_install_exception_handler(vm, EXC_BREAKPOINT, fp_vector_trap);
+	stage = addr_gva2hva(vm, (vm_vaddr_t)&fp_vector_stage);
+	TEST_ASSERT(!sigaction(SIGALRM, &sa, &old_sa), "sigaction failed");
+	TEST_ASSERT(!setitimer(ITIMER_REAL, &timer, NULL), "setitimer failed");
+	for (;;) {
+		ret = __vcpu_run(vcpu);
+		if (ret == -1 && errno == EINTR) {
+			if (READ_ONCE(*stage) == 1) {
+				interrupted_l2 = true;
+				WRITE_ONCE(*stage, 2);
+			}
+			continue;
+		}
+		TEST_ASSERT_EQ(ret, 0);
+		TEST_ASSERT_KVM_EXIT_REASON(vcpu, UCALL_EXIT_REASON);
+		if (get_ucall(vcpu, &uc) == UCALL_ABORT)
+			REPORT_GUEST_ASSERT(uc);
+		if (uc.cmd == UCALL_SYNC) {
+			TEST_ASSERT_EQ(uc.args[1], syncs++);
+			continue;
+		}
+		TEST_ASSERT_EQ(uc.cmd, UCALL_DONE);
+		break;
+	}
+	TEST_ASSERT(!setitimer(ITIMER_REAL, &stopped, NULL), "stop timer failed");
+	TEST_ASSERT(!sigaction(SIGALRM, &old_sa, NULL), "restore sigaction failed");
+	TEST_ASSERT(interrupted_l2, "L2 never exited for a signal");
+	TEST_ASSERT_EQ(syncs, 2);
+	puts("nested shared FP/vector state and dirty tracking: PASS");
+	kvm_vm_free(vm);
+}
+
 int main(void)
 {
 	struct kvm_vcpu *vcpu;
@@ -713,5 +862,6 @@ int main(void)
 	test_aia(KVM_DEV_RISCV_AIA_MODE_EMUL);
 	test_aia(KVM_DEV_RISCV_AIA_MODE_HWACCEL);
 	test_aia_context();
+	test_fp_vector();
 	return 0;
 }
