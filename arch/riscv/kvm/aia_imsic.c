@@ -984,9 +984,11 @@ int kvm_riscv_vcpu_aia_imsic_update(struct kvm_vcpu *vcpu)
 	old_vsfile_cpu = imsic->vsfile_cpu;
 	read_unlock_irqrestore(&imsic->vsfile_lock, flags);
 
-	/* Do nothing if we are continuing on same CPU */
-	if (old_vsfile_cpu == vcpu->cpu)
-		return 1;
+	/* The active VS bank can change without moving to another CPU. */
+	if (old_vsfile_cpu == vcpu->cpu) {
+		new_vsfile_hgei = old_vsfile_hgei;
+		goto done;
+	}
 
 	/* Allocate new IMSIC VS-file */
 	ret = kvm_riscv_aia_alloc_hgei(vcpu->cpu, vcpu,
@@ -1071,11 +1073,21 @@ int kvm_riscv_vcpu_aia_imsic_update(struct kvm_vcpu *vcpu)
 	imsic_vsfile_local_update(new_vsfile_hgei, imsic->nr_hw_eix, &tmrif);
 
 done:
-	/* Set VCPU HSTATUS.VGEIN to new IMSIC VS-file */
+	/* L2 has no hardware guest files; L1 emulates its IMSIC accesses. */
 	vcpu->arch.guest_context.hstatus &= ~HSTATUS_VGEIN;
-	if (new_vsfile_hgei > 0)
-		vcpu->arch.guest_context.hstatus |=
-			((unsigned long)new_vsfile_hgei) << HSTATUS_VGEIN_SHIFT;
+	if (new_vsfile_hgei > 0) {
+		if (kvm_riscv_vcpu_hmode_active(vcpu)) {
+			/* L1's file must still wake us while L2 is executing. */
+			if (vcpu->arch.hmode.hs.vsie & BIT(IRQ_S_EXT))
+				csr_set(CSR_HGEIE, BIT(new_vsfile_hgei));
+			else
+				csr_clear(CSR_HGEIE, BIT(new_vsfile_hgei));
+		} else {
+			csr_clear(CSR_HGEIE, BIT(new_vsfile_hgei));
+			vcpu->arch.guest_context.hstatus |=
+				(unsigned long)new_vsfile_hgei << HSTATUS_VGEIN_SHIFT;
+		}
+	}
 
 	/* Continue run-loop */
 	return 1;

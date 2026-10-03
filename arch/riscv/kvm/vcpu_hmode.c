@@ -591,6 +591,9 @@ int kvm_riscv_vcpu_hmode_check_interrupt(struct kvm_vcpu *vcpu)
 	    get_cycles64() + vcpu->kvm->arch.timer.time_delta >=
 				vcpu->arch.timer.next_cycles)
 		root_hvip |= BIT(IRQ_VS_TIMER);
+	if (kvm_riscv_aia_initialized(vcpu->kvm) &&
+	    kvm_riscv_vcpu_aia_imsic_has_interrupt(vcpu))
+		root_hvip |= BIT(IRQ_VS_EXT);
 	pending = root_hvip & hs_ie &
 		  KVM_RISCV_HIDELEG_MASK;
 	if (!pending)
@@ -605,7 +608,7 @@ int kvm_riscv_vcpu_hmode_check_interrupt(struct kvm_vcpu *vcpu)
 	else
 		return 0;
 
-	/* SSTC timer pending is level state, not an HVIP bit. */
+	/* Timer and hardware IMSIC pending are level state, not HVIP bits. */
 	trap.scause = CAUSE_IRQ_FLAG | (irq - 1);
 	return kvm_riscv_vcpu_hmode_trap(vcpu, &trap);
 }

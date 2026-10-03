@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Test software-emulated RISC-V H-mode transitions and HENVCFG isolation. */
 #include <errno.h>
+#include <signal.h>
+#include <sys/time.h>
 
 #include "kvm_util.h"
 #include "processor.h"
@@ -421,6 +423,260 @@ static void test_timer_wakeup(void)
 	}
 }
 
+/* L2 must trap instead of disabling or acknowledging L1's IMSIC file. */
+#define TEST_IMSIC_ADDR		0x24000000ULL
+#define TEST_EIDELIVERY		0x70
+#define TEST_EIP0		0x80
+#define TEST_EIE0		0xc0
+#define TEST_IRQ_ID		2
+
+static unsigned long aia_traps;
+extern void aia_enter_l2(unsigned long topei);
+extern char aia_return[];
+
+asm(
+".pushsection .text\n"
+".balign 4\n"
+".global aia_enter_l2\n"
+"aia_enter_l2:\n"
+"  la t0, 1f\n"
+"  csrw sepc, t0\n"
+"  li t0, 0x180\n"
+"  csrs 0x600, t0\n"
+"  li t0, 0x100\n"
+"  csrs sstatus, t0\n"
+"  sret\n"
+"1: bnez a0, 2f\n"
+"  li t0, 0x70\n"
+"  csrw 0x150, t0\n"
+"  csrw 0x151, zero\n"
+"  j 3f\n"
+"2: csrrw t0, 0x15c, zero\n"
+"3: ebreak\n"
+"4: j 4b\n"
+".global aia_return\n"
+"aia_return:\n"
+"  ret\n"
+".popsection\n"
+);
+
+static void aia_trap(struct pt_regs *regs)
+{
+	GUEST_ASSERT(csr_read(CSR_HSTATUS) & HSTATUS_SPV);
+	GUEST_ASSERT_EQ(regs->cause, EXC_VIRTUAL_INST_FAULT);
+	GUEST_ASSERT_EQ(csr_read(CSR_SISELECT), TEST_EIDELIVERY);
+	GUEST_ASSERT_EQ(csr_read(CSR_SIREG), 1);
+	GUEST_ASSERT_EQ(csr_read(CSR_STOPEI) >> 16, TEST_IRQ_ID);
+	aia_traps++;
+	csr_clear(CSR_HSTATUS, HSTATUS_SPV);
+	regs->status |= SR_SPP;
+	regs->epc = (unsigned long)aia_return;
+}
+
+static void guest_aia(void)
+{
+	int i;
+
+	csr_write(CSR_HEDELEG, 0);
+	csr_write(CSR_HGATP, 0);
+	csr_write(CSR_VSATP, csr_read(CSR_SATP));
+	csr_write(CSR_VSSTATUS, SR_SPP | SR_SPIE);
+	csr_write(CSR_SIE, 0);
+	csr_write(CSR_SISELECT, TEST_EIE0);
+	csr_write(CSR_SIREG, 1UL << TEST_IRQ_ID);
+	csr_write(CSR_SISELECT, TEST_EIP0);
+	csr_write(CSR_SIREG, 1UL << TEST_IRQ_ID);
+	csr_write(CSR_SISELECT, TEST_EIDELIVERY);
+	csr_write(CSR_SIREG, 1);
+	for (i = 0; i < 4; i++) {
+		aia_enter_l2(i & 1);
+		GUEST_ASSERT_EQ(aia_traps, i + 1);
+		GUEST_SYNC(i);
+		GUEST_ASSERT_EQ(csr_read(CSR_SISELECT), TEST_EIDELIVERY);
+		GUEST_ASSERT_EQ(csr_read(CSR_SIREG), 1);
+		GUEST_ASSERT_EQ(csr_read(CSR_STOPEI) >> 16, TEST_IRQ_ID);
+	}
+	GUEST_DONE();
+}
+
+static void test_aia(unsigned int mode)
+{
+	struct kvm_vm *vm = vm_create(1);
+	struct kvm_vcpu *vcpu;
+	struct ucall uc;
+	uint64_t imsic_addr = TEST_IMSIC_ADDR;
+	int stage = 0, fd;
+
+	vm_enable_cap(vm, KVM_CAP_RISCV_NESTED, 0);
+	vcpu = vm_vcpu_add(vm, 0, guest_aia);
+	fd = __kvm_create_device(vm, KVM_DEV_TYPE_RISCV_AIA);
+	if (fd < 0) {
+		TEST_ASSERT(errno == ENODEV, "AIA creation failed: %d", errno);
+		print_skip("nested IMSIC isolation test needs AIA");
+		kvm_vm_free(vm);
+		return;
+	}
+	if (__kvm_device_attr_set(fd, KVM_DEV_RISCV_AIA_GRP_CONFIG,
+				 KVM_DEV_RISCV_AIA_CONFIG_MODE, &mode)) {
+		TEST_ASSERT(mode == KVM_DEV_RISCV_AIA_MODE_HWACCEL &&
+			    errno == EINVAL, "AIA mode failed: %d", errno);
+		print_skip("nested IMSIC hardware test needs guest interrupt files");
+		close(fd);
+		kvm_vm_free(vm);
+		return;
+	}
+	kvm_device_attr_set(fd, KVM_DEV_RISCV_AIA_GRP_ADDR,
+			    KVM_DEV_RISCV_AIA_ADDR_IMSIC(0), &imsic_addr);
+	kvm_device_attr_set(fd, KVM_DEV_RISCV_AIA_GRP_CTRL,
+			    KVM_DEV_RISCV_AIA_CTRL_INIT, NULL);
+	vm_init_vector_tables(vm);
+	vcpu_init_vector_tables(vcpu);
+	vm_install_exception_handler(vm, EXC_VIRTUAL_INST_FAULT, aia_trap);
+	vm_install_exception_handler(vm, EXC_BREAKPOINT, aia_trap);
+	for (;;) {
+		vcpu_run(vcpu);
+		TEST_ASSERT_KVM_EXIT_REASON(vcpu, UCALL_EXIT_REASON);
+		switch (get_ucall(vcpu, &uc)) {
+		case UCALL_SYNC:
+			TEST_ASSERT_EQ(uc.args[1], stage++);
+			break;
+		case UCALL_DONE:
+			TEST_ASSERT_EQ(stage, 4);
+			close(fd);
+			kvm_vm_free(vm);
+			return;
+		case UCALL_ABORT:
+			REPORT_GUEST_ASSERT(uc);
+			break;
+		default:
+			TEST_FAIL("unexpected ucall %lu", uc.cmd);
+		}
+	}
+}
+
+/* Force a userspace exit while L2 owns the hardware VS CSR bank. */
+/* The second byte controls SSIP; the first byte is read-only zero. */
+#define TEST_ROOT_IPRIO		0x3200
+#define TEST_NESTED_IPRIO		0x1200
+#define TEST_AIA_IPRIO1_REG \
+	(KVM_REG_RISCV | KVM_REG_SIZE_ULONG | KVM_REG_RISCV_CSR | \
+	 KVM_REG_RISCV_CSR_AIA | KVM_REG_RISCV_CSR_AIA_REG(iprio1))
+
+static unsigned long aia_context_stage;
+static unsigned long aia_context_selector __used;
+extern void aia_context_enter_l2(void);
+extern char aia_context_return[];
+
+asm(
+".pushsection .text\n"
+".balign 4\n"
+".global aia_context_enter_l2\n"
+"aia_context_enter_l2:\n"
+"  la t0, 1f\n"
+"  csrw sepc, t0\n"
+"  li t0, 0x180\n"
+"  csrs 0x600, t0\n"
+"  li t0, 0x100\n"
+"  csrs sstatus, t0\n"
+"  sret\n"
+"1: li t0, 0xc0\n"
+"  csrw 0x150, t0\n"
+"  la t1, aia_context_stage\n"
+"  li t0, 1\n"
+"  sd t0, 0(t1)\n"
+"  fence rw, rw\n"
+"2: ld t0, 0(t1)\n"
+"  li t2, 2\n"
+"  bne t0, t2, 2b\n"
+"  csrr t0, 0x150\n"
+"  la t1, aia_context_selector\n"
+"  sd t0, 0(t1)\n"
+"  ebreak\n"
+"3: j 3b\n"
+".global aia_context_return\n"
+"aia_context_return:\n"
+"  ret\n"
+".popsection\n"
+);
+
+static void aia_context_trap(struct pt_regs *regs)
+{
+	GUEST_ASSERT(csr_read(CSR_HSTATUS) & HSTATUS_SPV);
+	GUEST_ASSERT_EQ(regs->cause, EXC_BREAKPOINT);
+	GUEST_ASSERT_EQ(READ_ONCE(aia_context_selector), TEST_EIE0);
+	GUEST_ASSERT_EQ(csr_read(CSR_HVIPRIO1), TEST_NESTED_IPRIO);
+	GUEST_ASSERT_EQ(csr_read(CSR_SISELECT), TEST_EIDELIVERY);
+	csr_clear(CSR_HSTATUS, HSTATUS_SPV);
+	regs->status |= SR_SPP;
+	regs->epc = (unsigned long)aia_context_return;
+}
+
+static void guest_aia_context(void)
+{
+	csr_write(CSR_HEDELEG, 0);
+	csr_write(CSR_HGATP, 0);
+	csr_write(CSR_VSATP, csr_read(CSR_SATP));
+	csr_write(CSR_VSSTATUS, SR_SPP | SR_SPIE);
+	csr_write(CSR_SISELECT, TEST_EIDELIVERY);
+	csr_write(CSR_HVIPRIO1, TEST_NESTED_IPRIO);
+	aia_context_enter_l2();
+	GUEST_DONE();
+}
+
+static void aia_context_alarm(int sig)
+{
+}
+
+static void test_aia_context(void)
+{
+	struct kvm_vm *vm = vm_create(1);
+	struct kvm_vcpu *vcpu;
+	struct sigaction sa = { .sa_handler = aia_context_alarm }, old_sa;
+	struct itimerval timer = { .it_interval.tv_usec = 50000,
+				  .it_value.tv_usec = 50000 };
+	struct itimerval stopped = {};
+	unsigned long *stage;
+	struct ucall uc;
+	bool interrupted_l2 = false;
+	int ret;
+
+	vm_enable_cap(vm, KVM_CAP_RISCV_NESTED, 0);
+	vcpu = vm_vcpu_add(vm, 0, guest_aia_context);
+	if (!__vcpu_has_isa_ext(vcpu, KVM_RISCV_ISA_EXT_SSAIA)) {
+		print_skip("nested AIA context test needs Ssaia");
+		kvm_vm_free(vm);
+		return;
+	}
+	vcpu_set_reg(vcpu, TEST_AIA_IPRIO1_REG, TEST_ROOT_IPRIO);
+	vm_init_vector_tables(vm);
+	vcpu_init_vector_tables(vcpu);
+	vm_install_exception_handler(vm, EXC_BREAKPOINT, aia_context_trap);
+	stage = addr_gva2hva(vm, (vm_vaddr_t)&aia_context_stage);
+	TEST_ASSERT(!sigaction(SIGALRM, &sa, &old_sa), "sigaction failed");
+	TEST_ASSERT(!setitimer(ITIMER_REAL, &timer, NULL), "setitimer failed");
+	for (;;) {
+		ret = __vcpu_run(vcpu);
+		if (ret == -1 && errno == EINTR) {
+			if (READ_ONCE(*stage) == 1) {
+				interrupted_l2 = true;
+				WRITE_ONCE(*stage, 2);
+			}
+			continue;
+		}
+		TEST_ASSERT_EQ(ret, 0);
+		TEST_ASSERT_KVM_EXIT_REASON(vcpu, UCALL_EXIT_REASON);
+		if (get_ucall(vcpu, &uc) == UCALL_ABORT)
+			REPORT_GUEST_ASSERT(uc);
+		TEST_ASSERT_EQ(uc.cmd, UCALL_DONE);
+		break;
+	}
+	TEST_ASSERT(!setitimer(ITIMER_REAL, &stopped, NULL), "stop timer failed");
+	TEST_ASSERT(!sigaction(SIGALRM, &old_sa, NULL), "restore sigaction failed");
+	TEST_ASSERT(interrupted_l2, "L2 never exited for a signal");
+	TEST_ASSERT_EQ(vcpu_get_reg(vcpu, TEST_AIA_IPRIO1_REG), TEST_ROOT_IPRIO);
+	kvm_vm_free(vm);
+}
+
 int main(void)
 {
 	struct kvm_vcpu *vcpu;
@@ -454,5 +710,8 @@ int main(void)
 	test_henvcfg();
 	test_timer_banks();
 	test_timer_wakeup();
+	test_aia(KVM_DEV_RISCV_AIA_MODE_EMUL);
+	test_aia(KVM_DEV_RISCV_AIA_MODE_HWACCEL);
+	test_aia_context();
 	return 0;
 }

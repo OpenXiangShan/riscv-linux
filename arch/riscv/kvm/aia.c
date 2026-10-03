@@ -85,6 +85,8 @@ bool kvm_riscv_vcpu_aia_has_interrupts(struct kvm_vcpu *vcpu, u64 mask)
 #endif
 
 	seip = vcpu->arch.guest_csr.vsie;
+	if (kvm_riscv_vcpu_hmode_active(vcpu))
+		seip = vcpu->arch.hmode.hs.vsie;
 	seip &= (unsigned long)mask;
 	seip &= BIT(IRQ_S_EXT);
 
@@ -110,16 +112,26 @@ void kvm_riscv_vcpu_aia_update_hvip(struct kvm_vcpu *vcpu)
 void kvm_riscv_vcpu_aia_load(struct kvm_vcpu *vcpu, int cpu)
 {
 	struct kvm_vcpu_aia_csr *csr = &vcpu->arch.aia_context.guest_csr;
+	struct kvm_vcpu_hmode *h = &vcpu->arch.hmode;
+	unsigned long *iselect = &csr->vsiselect;
+	unsigned long *iprio1 = &csr->hviprio1;
+	unsigned long *iprio2 = &csr->hviprio2;
 	void *nsh;
 
 	if (!kvm_riscv_aia_available())
 		return;
 
+	if (kvm_riscv_vcpu_hmode_active(vcpu)) {
+		iselect = &h->vs.vsiselect;
+		iprio1 = &h->hviprio1;
+		iprio2 = &h->hviprio2;
+	}
+
 	if (kvm_riscv_nacl_sync_csr_available()) {
 		nsh = nacl_shmem();
-		nacl_csr_write(nsh, CSR_VSISELECT, csr->vsiselect);
-		nacl_csr_write(nsh, CSR_HVIPRIO1, csr->hviprio1);
-		nacl_csr_write(nsh, CSR_HVIPRIO2, csr->hviprio2);
+		nacl_csr_write(nsh, CSR_VSISELECT, *iselect);
+		nacl_csr_write(nsh, CSR_HVIPRIO1, *iprio1);
+		nacl_csr_write(nsh, CSR_HVIPRIO2, *iprio2);
 #ifdef CONFIG_32BIT
 		nacl_csr_write(nsh, CSR_VSIEH, csr->vsieh);
 		nacl_csr_write(nsh, CSR_HVIPH, csr->hviph);
@@ -127,9 +139,9 @@ void kvm_riscv_vcpu_aia_load(struct kvm_vcpu *vcpu, int cpu)
 		nacl_csr_write(nsh, CSR_HVIPRIO2H, csr->hviprio2h);
 #endif
 	} else {
-		csr_write(CSR_VSISELECT, csr->vsiselect);
-		csr_write(CSR_HVIPRIO1, csr->hviprio1);
-		csr_write(CSR_HVIPRIO2, csr->hviprio2);
+		csr_write(CSR_VSISELECT, *iselect);
+		csr_write(CSR_HVIPRIO1, *iprio1);
+		csr_write(CSR_HVIPRIO2, *iprio2);
 #ifdef CONFIG_32BIT
 		csr_write(CSR_VSIEH, csr->vsieh);
 		csr_write(CSR_HVIPH, csr->hviph);
@@ -145,19 +157,29 @@ void kvm_riscv_vcpu_aia_load(struct kvm_vcpu *vcpu, int cpu)
 void kvm_riscv_vcpu_aia_put(struct kvm_vcpu *vcpu)
 {
 	struct kvm_vcpu_aia_csr *csr = &vcpu->arch.aia_context.guest_csr;
+	struct kvm_vcpu_hmode *h = &vcpu->arch.hmode;
+	unsigned long *iselect = &csr->vsiselect;
+	unsigned long *iprio1 = &csr->hviprio1;
+	unsigned long *iprio2 = &csr->hviprio2;
 	void *nsh;
 
 	if (!kvm_riscv_aia_available())
 		return;
+
+	if (kvm_riscv_vcpu_hmode_active(vcpu)) {
+		iselect = &h->vs.vsiselect;
+		iprio1 = &h->hviprio1;
+		iprio2 = &h->hviprio2;
+	}
 
 	if (kvm_riscv_aia_initialized(vcpu->kvm))
 		kvm_riscv_vcpu_aia_imsic_put(vcpu);
 
 	if (kvm_riscv_nacl_available()) {
 		nsh = nacl_shmem();
-		csr->vsiselect = nacl_csr_read(nsh, CSR_VSISELECT);
-		csr->hviprio1 = nacl_csr_read(nsh, CSR_HVIPRIO1);
-		csr->hviprio2 = nacl_csr_read(nsh, CSR_HVIPRIO2);
+		*iselect = nacl_csr_read(nsh, CSR_VSISELECT);
+		*iprio1 = nacl_csr_read(nsh, CSR_HVIPRIO1);
+		*iprio2 = nacl_csr_read(nsh, CSR_HVIPRIO2);
 #ifdef CONFIG_32BIT
 		csr->vsieh = nacl_csr_read(nsh, CSR_VSIEH);
 		csr->hviph = nacl_csr_read(nsh, CSR_HVIPH);
@@ -165,9 +187,9 @@ void kvm_riscv_vcpu_aia_put(struct kvm_vcpu *vcpu)
 		csr->hviprio2h = nacl_csr_read(nsh, CSR_HVIPRIO2H);
 #endif
 	} else {
-		csr->vsiselect = csr_read(CSR_VSISELECT);
-		csr->hviprio1 = csr_read(CSR_HVIPRIO1);
-		csr->hviprio2 = csr_read(CSR_HVIPRIO2);
+		*iselect = csr_read(CSR_VSISELECT);
+		*iprio1 = csr_read(CSR_HVIPRIO1);
+		*iprio2 = csr_read(CSR_HVIPRIO2);
 #ifdef CONFIG_32BIT
 		csr->vsieh = csr_read(CSR_VSIEH);
 		csr->hviph = csr_read(CSR_HVIPH);
