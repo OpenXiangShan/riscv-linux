@@ -21,4 +21,7 @@ dtb-$(CONFIG_SOC_XIANGSHAN) += \
 	kmh-v2-1core-virtio.dtb \
 	kmh-v2-1core-virtio-iommu.dtb \
 
+dtb-$(CONFIG_SOC_XIANGSHAN) += kmh-v2-4core-genirq.dtb \
+	kmh-v2-1core-genirq-iommu.dtb
+
 obj-$(CONFIG_BUILTIN_DTB) += $(addsuffix .o, $(dtb-y))

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+#include "kmh-v2-1core-virtio-iommu.dts"
+
+&virtio1 {
+	iommus = <&virtio0 0x17>;
+	bosc,aia-msi-dma;
+};
