@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+#include "kmh-v2-4core.dts"
+
+/ {
+	soc {
+		iommu0: iommu@311f0000 {
+			compatible = "riscv,iommu";
+			reg = <0 0x311f0000 0 0x1000>;
+			#iommu-cells = <1>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <36 1>, <37 1>, <38 1>, <39 1>;
+			msi-parent = <&imsics_s>;
+		};
+		iommu1: iommu@311f1000 {
+			compatible = "riscv,iommu";
+			reg = <0 0x311f1000 0 0x1000>;
+			#iommu-cells = <1>;
+			interrupt-parent = <&aplic_s>;
+			interrupts = <40 1>, <41 1>, <42 1>, <43 1>;
+			msi-parent = <&imsics_s>;
+		};
+	};
+};
+
+&synps_pcie0 {
+	status = "okay";
+	linux,pci-domain = <0>;
+	iommu-map = <0 &iommu0 0 0x10000>;
+};
+
+&synps_pcie1 {
+	status = "okay";
+	linux,pci-domain = <1>;
+	iommu-map = <0 &iommu1 0 0x10000>;
+};
