@@ -1,0 +1,373 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+import io
+import importlib.util
+import copy
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from checks import results, boot_handoff
+from common import run_logged, write_json
+from selection import impact, changed_paths
+from pipeline import verify
+from report import report
+from ltp import pcrypt_compat
+from guest.native_iommu import check_lifecycle, check_trace, translate
+
+
+class NativeVfioEvidence(unittest.TestCase):
+    def fixture(self):
+        iohgatp = (8 << 60) | (7 << 44) | 0x90000
+        phases = []
+        trace = []
+        for cpu in range(2):
+            pages = [{'gpa': 0x90000000 + cpu * 0x100000 + i * 4096,
+                      'hpa': 0x200000000 + cpu * 0x100000 + i * 4096} for i in range(256)]
+            hpa = 0x3b001000 + cpu * 0x8000
+            phases.append({'cpu': cpu, 'affinity': [cpu], 'guest': {
+                'nonce': 'test', 'phase': cpu, 'serial': 'LINUXCI0', 'bytes': 1048576,
+                'sha256': 'a', 'read_sha256': 'a', 'irq_before': 1, 'irq_after': 3,
+                'gpas': [p['gpa'] for p in pages]}, 'snapshot': {
+                'machine': 'kmh', 'did': 256,
+                'dc': {'tc': 1, 'iohgatp': iohgatp, 'fsc': 0, 'msiptp': 1 << 60,
+                       'pattern': 0x3b000}, 'msi': [{'index': 0, 'hpa': hpa}], 'dma': pages}})
+            trace.append(f'riscv_iommu_msi iommu0: translate 0001:00.0 MSI 0x3b000000 -> {hpa:#x}')
+            for d in ('RO', 'WR'):
+                for page in pages:
+                    trace.append(f'riscv_iommu_dma iommu0: translate 0001:00.0 #0 {d} '
+                                 f'{page["gpa"]:#x} -> {page["hpa"]:#x}')
+        trace.append('riscv_iommu_msi iommu0: translate 0001:00.0 MSI 0x3b000000 -> 0x3b000000')
+        return {'nonce': 'test', 'machine': 'kmh', 'bdf': '0000:01:00.0', 'serial': 'LINUXCI0',
+                'restored': True, 'unsafe_interrupts': 'N', 'phases': phases,
+                'post_io': {'bytes': 1048576, 'sha256': 'a', 'read_sha256': 'a',
+                            'irq_before': 1, 'irq_after': 3},
+                'host_readback': ['a', 'a'], 'released': {'dc': {'tc': 0, 'iohgatp': 0}},
+                'post': {'dc': {'tc': 1, 'iohgatp': 0, 'fsc': 8 << 60},
+                         'msi': [{'hpa': 0x3b000000}]}}, '\n'.join(trace)
+
+    def test_native_s2_requires_remap_migration_and_release(self):
+        data, trace = self.fixture()
+        targets = check_lifecycle(data, 'kmh', 'test')
+        self.assertEqual(check_trace(trace, data, targets)['iommu_faults'], 0)
+        mutations = [
+            lambda d: d.update(restored=False),
+            lambda d: d.update(unsafe_interrupts='Y'),
+            lambda d: d.update(nonce='stale'),
+            lambda d: d['phases'][0]['snapshot']['dc'].update(iohgatp=0),
+            lambda d: d['phases'][0]['snapshot']['dc'].update(fsc=8 << 60),
+            lambda d: d['phases'][0]['snapshot']['msi'][0].update(hpa=0x3b000000),
+            lambda d: d['phases'][1]['snapshot']['msi'][0].update(hpa=0x3b001000),
+            lambda d: d['phases'][1].update(affinity=[0]),
+            lambda d: d['phases'][0]['snapshot']['dma'][0].update(hpa=0x90000000),
+            lambda d: d['phases'][0]['guest'].update(irq_after=1),
+            lambda d: d['phases'][0]['guest'].update(read_sha256='bad'),
+            lambda d: d.update(host_readback=['bad', 'a']),
+            lambda d: d['post_io'].update(irq_after=1),
+            lambda d: d['released']['dc'].update(tc=1, iohgatp=8 << 60),
+            lambda d: d['post']['msi'][0].update(hpa=0x3b001000),
+            lambda d: d['phases'].pop(),
+        ]
+        for mutate in mutations:
+            broken = copy.deepcopy(data)
+            mutate(broken)
+            with self.subTest(mutation=mutate), self.assertRaises(ValueError):
+                check_lifecycle(broken, 'kmh', 'test')
+        for broken in (trace.replace('MSI', 'OTHER'), trace.replace(' WR ', ' RO '),
+                       trace + '\nriscv_iommu_flt fault',
+                       trace.replace('0001:00.0', '0002:00.0'),
+                       trace.replace('0x90000000 ->', '0x80000000 ->'),
+                       '\n'.join(trace.splitlines()[:-1])):
+            with self.subTest(trace=broken), self.assertRaises(ValueError):
+                check_trace(broken, data, targets)
+
+    def test_s2_walk_and_invalid_pte(self):
+        root, l1, l0 = 0x90000000, 0x90004000, 0x90005000
+        table = {root + 2 * 8: (l1 >> 2) | 1,
+                 l1: (l0 >> 2) | 1, l0 + 8: (0x200001000 >> 2) | 0xc7}
+        self.assertEqual(translate(table.__getitem__, (8 << 60) | (root >> 12), 0x80001234),
+                         0x200001234)
+        table[l0 + 8] = 0
+        with self.assertRaises(ValueError):
+            translate(table.__getitem__, (8 << 60) | (root >> 12), 0x80001234)
+        self.assertIn('native-iommu', impact(['arch/riscv/kvm/aia_imsic.c']))
+
+    def test_bosc_dwc_receiver_restoration(self):
+        data, trace = self.fixture()
+        data['machine'] = 'bosc'
+        receiver = {'target': 0x82400000, 'enable': 0xffffffff, 'mask': 0xfffffff8}
+        host_dc = {'mask': 0x30000007f, 'pattern': 0x1d000}
+        data['pre'] = {'dc': host_dc, 'dwc_msi': receiver}
+        data['post']['dc'].update(host_dc)
+        data['post']['dwc_msi'] = receiver.copy()
+        data['post']['msi'] = [{'hpa': receiver['target']}]
+        for cpu, phase in enumerate(data['phases']):
+            phase['snapshot']['machine'] = 'bosc'
+            phase['snapshot']['msi'][0]['hpa'] = 0x1d001000 + cpu * 0x8000
+        trace = trace.replace('-> 0x3b001000', '-> 0x1d001000').replace(
+                '-> 0x3b009000', '-> 0x1d009000')
+        targets = check_lifecycle(data, 'bosc', 'test')
+        self.assertEqual(check_trace(trace, data, targets)['iommu_faults'], 0)
+        for target in (0x1d001000, 0x82401000):
+            bad = copy.deepcopy(data)
+            bad['post']['msi'][0]['hpa'] = target
+            with self.assertRaises(ValueError):
+                check_lifecycle(bad, 'bosc', 'test')
+        data['post']['dwc_msi']['enable'] = 0
+        with self.assertRaises(ValueError):
+            check_lifecycle(data, 'bosc', 'test')
+
+
+class Protocol(unittest.TestCase):
+    case = {'id': 'unit', 'tests': ['boot', 'mm']}
+    nonce = 'abcdef'
+
+    def log(self):
+        return '\nCI_BEGIN abcdef unit\nCI_RESULT abcdef boot 0\nCI_RESULT abcdef mm 0\nCI_END abcdef unit 0\n'
+
+    def test_valid(self):
+        self.assertEqual(len(results(self.log(), self.nonce, self.case)), 2)
+
+    def test_printk_interleaves_nonce(self):
+        text = self.log().replace('CI_RESULT abcdef mm 0',
+            'CI_RESULT abc[    3.605999] EXT4-fs (vda): mounted\ndef mm 0')
+        self.assertEqual(len(results(text, self.nonce, self.case)), 2)
+        with self.assertRaises(ValueError):
+            results(text.replace('EXT4-fs (vda): mounted', 'Kernel panic'), self.nonce, self.case)
+        with self.assertRaises(ValueError):
+            results(text.replace('EXT4-fs (vda): mounted', 'WARNING: lockdep'), self.nonce, self.case)
+
+    def test_echo_only(self):
+        with self.assertRaises(ValueError):
+            results("echo 'CI_BEGIN abcdef unit'\necho 'CI_END abcdef unit 0'\n", self.nonce, self.case)
+
+    def test_child_nonzero(self):
+        with self.assertRaises(ValueError):
+            results(self.log().replace('mm 0', 'mm 1'), self.nonce, self.case)
+
+    def test_missing_child(self):
+        with self.assertRaises(ValueError):
+            results(self.log().replace('CI_RESULT abcdef mm 0\n', ''), self.nonce, self.case)
+
+    def test_stale_nonce(self):
+        with self.assertRaises(ValueError):
+            results(self.log(), 'stale', self.case)
+
+    def test_duplicate(self):
+        with self.assertRaises(ValueError):
+            results(self.log() * 2, self.nonce, self.case)
+
+    def test_tap_failure(self):
+        with self.assertRaises(ValueError):
+            results(self.log().replace('CI_RESULT abcdef mm 0', 'not ok 1 bad\nCI_RESULT abcdef mm 0'), self.nonce, self.case)
+
+    def test_fatal_after_success(self):
+        with self.assertRaises(ValueError):
+            results(self.log() + 'Kernel panic', self.nonce, self.case)
+
+    def test_unfulfilled_kvm_cpu_option(self):
+        with self.assertRaisesRegex(ValueError, 'KVM cannot disable extension'):
+            results(self.log() + 'qemu-system-riscv64: warning: KVM cannot disable extension sstc\n',
+                    self.nonce, self.case)
+
+    def test_skip_is_not_pass(self):
+        with self.assertRaises(ValueError):
+            results(self.log().replace('mm 0', 'mm 4'), self.nonce, self.case)
+
+    def test_skip_cannot_hide_failure(self):
+        with self.assertRaises(ValueError):
+            results(self.log().replace('CI_RESULT abcdef mm 0',
+                    'ok 1 # SKIP unavailable\nCI_RESULT abcdef mm 1'), self.nonce, self.case)
+
+    def test_partial_is_visible(self):
+        rows = results(self.log().replace('CI_RESULT abcdef mm 0',
+                       'ok 1 # SKIP unavailable\nCI_RESULT abcdef mm 0'), self.nonce, self.case)
+        self.assertEqual(rows[1]['status'], 'PASS_WITH_SKIPS')
+
+    def test_precise_ltp_skip(self):
+        case = {'id': 'unit', 'tests': ['ltp-af_alg02'],
+                'allowed_skips': {'ltp-af_alg02': ['removed salsa20']}}
+        log = ('\nCI_BEGIN abcdef unit\nTCONF: removed salsa20\nSummary:\n'
+               'passed 0\nfailed 0\nbroken 0\nskipped 1\nwarnings 0\n'
+               'CI_RESULT abcdef ltp-af_alg02 32\nCI_END abcdef unit 0\n')
+        self.assertEqual(results(log, self.nonce, case)[0]['status'], 'SKIP')
+        with self.assertRaises(ValueError):
+            results(log.replace('removed salsa20', 'missing aes'), self.nonce, case)
+        with self.assertRaises(ValueError):
+            results(log.replace('failed 0', 'failed 1'), self.nonce, case)
+
+    def test_capability_skip_requires_exact_evidence(self):
+        reason = 'M-mode IMSIC CSR emulation unavailable'
+        case = {'id': 'unit', 'tests': ['inner-mmode'],
+                'capability_skips': {'inner-mmode': reason}}
+        marker = f'CI_SKIP abcdef inner-mmode {reason}\n'
+        log = ('\nCI_BEGIN abcdef unit\n' + marker +
+               'CI_RESULT abcdef inner-mmode 4\nCI_END abcdef unit 0\n')
+        self.assertEqual(results(log, self.nonce, case)[0]['status'], 'SKIP')
+        for invalid in (log.replace(marker, ''), log.replace(marker, marker * 2),
+                        log.replace('CI_SKIP abcdef', 'CI_SKIP stale'),
+                        log.replace(reason, 'missing /dev/kvm'),
+                        log.replace('inner-mmode 4', 'inner-mmode 1'),
+                        log.replace('inner-mmode 4', 'inner-mmode 124'),
+                        log + 'sbi_trap_error: hart0: mcause=2\n',
+                        log.replace(marker, marker + 'not ok 1 broken\n')):
+            with self.subTest(log=invalid), self.assertRaises(ValueError):
+                results(invalid, self.nonce, case)
+
+    def test_tap_plan_skip_is_visible(self):
+        log = self.log().replace('CI_RESULT abcdef mm 0',
+                                '1..0 # SKIP ISA unavailable\nCI_RESULT abcdef mm 0')
+        self.assertEqual(results(log, self.nonce, self.case)[1]['status'], 'PASS_WITH_SKIPS')
+
+
+class LtpCompatibility(unittest.TestCase):
+    def test_exact_algorithm_adaptation(self):
+        old = b'pcrypt(authenc(hmac(sha256-generic),cbc(aes-generic)))\0'
+        new = b'pcrypt(authenc(hmac(sha256-lib),cbc(aes-generic)))\0'
+        binary = b'ELF-prefix\0' + old + b'\x01assertion-code\xff'
+        self.assertEqual(pcrypt_compat(binary),
+                         b'ELF-prefix\0' + new.ljust(len(old), b'\0') + b'\x01assertion-code\xff')
+        for invalid in (b'unknown binary', old * 2, old[:-1]):
+            with self.assertRaises(ValueError):
+                pcrypt_compat(invalid)
+
+
+class InnerDispatch(unittest.TestCase):
+    def dispatch(self, mode, nonce):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / 'cat').write_text('#!/bin/sh\nprintf "%s\\n" "$CI_TEST_CMDLINE"\n')
+            (directory / 'bash').write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            for name in ('cat', 'bash'):
+                (directory / name).chmod(0o755)
+            script = Path(__file__).parent / 'guest/run.sh'
+            return subprocess.run(['/bin/bash', str(script)], text=True, capture_output=True,
+                env=dict(os.environ, PATH=str(directory) + ':' + os.environ['PATH'],
+                         CI_TEST_CMDLINE=f'ci_inner_mode={mode} ci_inner_nonce={nonce}'))
+
+    def test_generated_guest_dispatch(self):
+        for suffix in ('', '-l2', '-vm0', '-vm1'):
+            nonce = 'a' * 32 + suffix
+            result = self.dispatch('direct', nonce)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ['/opt/inner-test.sh', 'direct', nonce])
+
+    def test_reject_invalid_inner_command(self):
+        for mode, nonce in [('unknown', 'a' * 32), ('direct', 'stale'), ('direct', 'a' * 32 + ';id')]:
+            self.assertNotEqual(self.dispatch(mode, nonce).returncode, 0)
+
+
+class TraceEvidence(unittest.TestCase):
+    @staticmethod
+    def module(name):
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).parent / 'guest' / (name + '.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_aia_lifecycle(self):
+        check = self.module('aia-check').check
+        text = ('map: iova=0x3b000000 paddr=0x3b001000 size=4096\n'
+                'unmap: iova=0x3b000000 unmapped_size=4096\n')
+        self.assertEqual(len(check(text)), 2)
+        for invalid in (text.splitlines()[0], text.replace('3b001000', '3b000000'),
+                        text.replace('3b001000', '3b008000'),
+                        '\n'.join(reversed(text.splitlines()))):
+            with self.assertRaises(ValueError): check(invalid)
+
+    def test_deferred_scheduling(self):
+        check = self.module('two-vm').evidence
+        text = ('CPU-10 [000] d... 1.000: console: kvm-genirq: queue notify: backend=relay mode=deferred delay_ms=100 base=0x310a0000\n'
+                'CPU-10 [000] d... 1.010: sched_switch: prev_pid=10 next_pid=11\n'
+                'worker-20 [000] d... 1.101: console: kvm-genirq: relay request: seq=1\n'
+                'worker-20 [000] d... 1.102: console: kvm-genirq: relay response: status=0 ret=0 seq=1\n')
+        self.assertEqual(len(check(text, [10, 11])), 4)
+        for invalid in (text.replace('next_pid=11', 'next_pid=12'),
+                        text.replace('1.101', '1.020'),
+                        text.replace('status=0', 'status=1'),
+                        text.replace('ret=0 seq=1', 'ret=0 seq=2')):
+            with self.assertRaises(ValueError): check(invalid, [10, 11])
+
+
+class Selection(unittest.TestCase):
+    def test_union(self):
+        self.assertEqual(impact(['mm/memory.c', 'drivers/nvme/host/pci.c']), {'boot', 'mm', 'native-iommu'})
+
+    def test_unknown(self):
+        self.assertIsNone(impact(['unknown.c']))
+        self.assertIsNone(impact(['arch/riscv/configs/xiangshan.config']))
+
+    def test_docs(self):
+        self.assertEqual(impact(['Documentation/example.rst']), set())
+        self.assertIsNone(impact(['Documentation/run.sh']))
+
+    def test_complete_range_and_rename(self):
+        calls = []
+        def git(*args):
+            calls.append(args)
+            if args[0] == 'merge-base': return b'base\n'
+            return b'mm/old.c\0drivers/iommu/new.c\0'
+        with patch('selection.git', git), patch.dict(os.environ, {'CI': 'true'}):
+            self.assertEqual(changed_paths('base', 'head'), ['drivers/iommu/new.c', 'mm/old.c'])
+        self.assertIn(('diff', '--name-only', '--no-renames', '-z', 'base', 'head'), calls)
+
+
+class Artifacts(unittest.TestCase):
+    def test_mixed_source_provenance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            write_json(work / 'bundle/build.json', {
+                'source': {'revision': 'new'}, 'kernel': {'source': {'revision': 'old'}}, 'files': {}})
+            with patch('pipeline.source_identity', return_value={'revision': 'new'}):
+                with self.assertRaisesRegex(ValueError, 'inconsistent source'):
+                    verify(work)
+
+    def test_unsealed_extra(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            write_json(work / 'bundle/build.json', {'source': {'revision': 'new'}, 'files': {}})
+            (work / 'bundle/extra').write_text('unverified')
+            with patch('pipeline.source_identity', return_value={'revision': 'new'}):
+                with self.assertRaisesRegex(ValueError, 'unsealed'):
+                    verify(work)
+
+    def test_stale_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            write_json(work / 'bundle/build.json', {'source': {'revision': 'old'}, 'files': {}})
+            with patch('pipeline.source_identity', return_value={'revision': 'new'}):
+                with self.assertRaises(ValueError): verify(work)
+
+    def test_missing_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            write_json(work / 'selection.json', {'run_id': 'new', 'selected': ['unit']})
+            with patch('report.catalog', return_value=[{'id': 'unit'}]):
+                self.assertEqual(report(work), 1)
+            self.assertIn('failure', (work / 'reports/junit.xml').read_text())
+
+    def test_stale_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            write_json(work / 'selection.json', {'run_id': 'new', 'selected': ['unit']})
+            write_json(work / 'results/unit/result.json', {'run_id': 'old', 'case': 'unit', 'status': 'PASS'})
+            with patch('report.catalog', return_value=[{'id': 'unit'}]):
+                self.assertEqual(report(work), 1)
+
+    def test_timeout_kills_child_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run_logged(['sh', '-c', 'sleep 120 & echo $! > "$1"; wait', 'sh', str(path / 'pid')],
+                           path / 'timeout.log', timeout=0.3)
+            pid = int((path / 'pid').read_text())
+            stat = Path(f'/proc/{pid}/stat')
+            if stat.exists():
+                self.assertEqual(stat.read_text().split()[2], 'Z')
+
+
+if __name__ == '__main__':
+    unittest.main()

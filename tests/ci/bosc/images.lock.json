@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "assets": {
+    "rootfs": {
+      "path": "st-release-v0.9.99/openEuler-minimal-rootfs/openEuler-minimal-rootfs-24.03-SP3-RVA23.ext4",
+      "jf_path": "xs-sw/st-release/v0.9.99/openEuler-minimal-rootfs/openEuler-minimal-rootfs-24.03-SP3-RVA23.ext4",
+      "size": 536870912,
+      "sha256": "4b0ddf5b06eb26369f5c2df1f87c63d94fb47d249e9c99d7d0291cf80a720ee5"
+    },
+    "ltp": {
+      "path": "ltp/ltp-20260529_g3a64d78-2.noarch.rpm",
+      "jf_path": "xs-sw-rpm/openEuler-24.03-LTS-SP3/noarch/ltp-20260529_g3a64d78-2.noarch.rpm",
+      "size": 53197161,
+      "sha256": "f927cc7ee83b41977b8b436f74ccf6fc635474723b5d0364861f0592f6bab20a"
+    }
+  }
+}

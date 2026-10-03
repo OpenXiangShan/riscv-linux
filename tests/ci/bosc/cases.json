@@ -1,0 +1,446 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "kmh-boot-1",
+      "dt": "kmh-v2-1core",
+      "cpus": 1,
+      "tests": [
+        "boot",
+        "thp-default"
+      ],
+      "group": "boot",
+      "tier": "mr",
+      "machine": "kmh",
+      "timeout": 600,
+      "assets": [
+        "rootfs"
+      ]
+    },
+    {
+      "id": "kmh-boot-16",
+      "dt": "kmh-v2-16core",
+      "cpus": 16,
+      "tests": [
+        "boot",
+        "thp-default"
+      ],
+      "group": "boot",
+      "tier": "mr",
+      "machine": "kmh",
+      "timeout": 600,
+      "assets": [
+        "rootfs"
+      ]
+    },
+    {
+      "id": "kmh-boot-2",
+      "dt": "kmh-v2-2core",
+      "cpus": 2,
+      "tests": [
+        "boot",
+        "thp-default"
+      ],
+      "group": "boot",
+      "tier": "full",
+      "machine": "kmh",
+      "timeout": 600,
+      "assets": [
+        "rootfs"
+      ]
+    },
+    {
+      "id": "kmh-boot-4",
+      "dt": "kmh-v2-4core",
+      "cpus": 4,
+      "tests": [
+        "boot",
+        "thp-default"
+      ],
+      "group": "boot",
+      "tier": "full",
+      "machine": "kmh",
+      "timeout": 600,
+      "assets": [
+        "rootfs"
+      ]
+    },
+    {
+      "id": "kmh-boot-8",
+      "dt": "kmh-v2-8core",
+      "cpus": 8,
+      "tests": [
+        "boot",
+        "thp-default"
+      ],
+      "group": "boot",
+      "tier": "full",
+      "machine": "kmh",
+      "timeout": 600,
+      "assets": [
+        "rootfs"
+      ]
+    },
+    {
+      "id": "bosc-boot-1",
+      "dt": "kmh-bosc-soc-1die1c",
+      "cpus": 1,
+      "tests": [
+        "boot",
+        "thp-default"
+      ],
+      "group": "boot",
+      "tier": "mr",
+      "machine": "bosc",
+      "timeout": 600,
+      "assets": [
+        "rootfs"
+      ]
+    },
+    {
+      "id": "bosc-boot-16",
+      "dt": "kmh-bosc-soc-1die16c",
+      "cpus": 16,
+      "tests": [
+        "boot",
+        "thp-default"
+      ],
+      "group": "boot",
+      "tier": "mr",
+      "machine": "bosc",
+      "timeout": 600,
+      "assets": [
+        "rootfs"
+      ]
+    },
+    {
+      "id": "kmh-mm-short",
+      "dt": "kmh-v2-4core",
+      "cpus": 4,
+      "tests": [
+        "boot",
+        "thp-default",
+        "mm-map-fixed",
+        "mm-madv-populate",
+        "mm-mremap",
+        "mm-prctl-thp"
+      ],
+      "group": "mm",
+      "tier": "mr",
+      "machine": "kmh",
+      "timeout": 900,
+      "assets": [
+        "rootfs"
+      ]
+    },
+    {
+      "id": "kmh-crypto",
+      "dt": "kmh-v2-4core",
+      "cpus": 4,
+      "tests": [
+        "boot",
+        "thp-default",
+        "crypto-afalg"
+      ],
+      "group": "crypto",
+      "tier": "mr",
+      "machine": "kmh",
+      "timeout": 900,
+      "assets": [
+        "rootfs"
+      ]
+    },
+    {
+      "id": "kmh-riscv",
+      "dt": "kmh-v2-4core",
+      "cpus": 4,
+      "tests": [
+        "boot",
+        "thp-default",
+        "riscv-hwprobe",
+        "riscv-cbo",
+        "riscv-which-cpus",
+        "riscv-zicbop"
+      ],
+      "group": "riscv",
+      "tier": "mr",
+      "machine": "kmh",
+      "timeout": 900,
+      "assets": [
+        "rootfs"
+      ]
+    },
+    {
+      "id": "kmh-kvm",
+      "dt": "kmh-v2-4core",
+      "cpus": 4,
+      "tests": [
+        "boot",
+        "thp-default",
+        "kvm-mmode",
+        "kvm-hmode",
+        "kvm-reg-list",
+        "kvm-timer",
+        "kvm-memslots"
+      ],
+      "group": "kvm",
+      "tier": "mr",
+      "machine": "kmh",
+      "timeout": 900,
+      "assets": [
+        "rootfs"
+      ]
+    },
+    {
+      "id": "kmh-genirq",
+      "dt": "kmh-v2-4core-genirq",
+      "cpus": 4,
+      "tests": [
+        "boot",
+        "thp-default",
+        "genirq-range",
+        "genirq-same",
+        "genirq-random"
+      ],
+      "group": "genirq",
+      "tier": "mr",
+      "machine": "kmh",
+      "timeout": 900,
+      "assets": [
+        "rootfs"
+      ],
+      "devices": "genirq"
+    },
+    {
+      "id": "kmh-virtio-iommu-s1",
+      "dt": "kmh-v2-1core-virtio-iommu",
+      "cpus": 1,
+      "tests": [
+        "boot",
+        "thp-default",
+        "virtio-iommu-s1"
+      ],
+      "group": "virtio-iommu",
+      "tier": "mr",
+      "machine": "kmh",
+      "timeout": 900,
+      "assets": [
+        "rootfs"
+      ],
+      "devices": "iommu,blk",
+      "iommu_mode": "s1",
+      "disk": true
+    },
+    {
+      "id": "kmh-nvme-1",
+      "dt": "kmh-v2-4core-pcie-iommu",
+      "cpus": 4,
+      "tests": [
+        "boot",
+        "thp-default",
+        "native-nvme"
+      ],
+      "group": "native-iommu",
+      "tier": "mr",
+      "machine": "kmh",
+      "timeout": 900,
+      "assets": [
+        "rootfs"
+      ],
+      "nvme_roots": 1
+    },
+    {
+      "id": "kmh-nvme-2",
+      "dt": "kmh-v2-4core-pcie-iommu",
+      "cpus": 4,
+      "tests": [
+        "boot",
+        "thp-default",
+        "native-nvme"
+      ],
+      "group": "native-iommu",
+      "tier": "full",
+      "machine": "kmh",
+      "timeout": 3600,
+      "assets": [
+        "rootfs"
+      ],
+      "nvme_roots": 2
+    },
+    {
+      "id": "bosc-nvme-1",
+      "dt": "kmh-bosc-soc-1die16c-pcie-iommu",
+      "cpus": 16,
+      "tests": [
+        "boot",
+        "thp-default",
+        "native-nvme"
+      ],
+      "group": "native-iommu",
+      "tier": "mr",
+      "machine": "bosc",
+      "timeout": 900,
+      "assets": [
+        "rootfs"
+      ],
+      "nvme_roots": 1
+    },
+    {
+      "id": "bosc-nvme-3",
+      "dt": "kmh-bosc-soc-1die16c-pcie-iommu",
+      "cpus": 16,
+      "tests": [
+        "boot",
+        "thp-default",
+        "native-nvme"
+      ],
+      "group": "native-iommu",
+      "tier": "full",
+      "machine": "bosc",
+      "timeout": 3600,
+      "assets": [
+        "rootfs"
+      ],
+      "nvme_roots": 3
+    },
+    {
+      "id": "kmh-vfio-nvme-s2", "machine": "kmh",
+      "dt": "kmh-v2-4core-pcie-iommu", "cpus": 4,
+      "group": "native-iommu", "tier": "full",
+      "inner": "vfio-nvme-s2", "nvme_roots": 1,
+      "tests": ["boot", "thp-default", "native-nvme", "inner-vfio-nvme-s2"],
+      "assets": ["rootfs"], "timeout": 3600, "child_timeout": 3000
+    },
+    {
+      "id": "bosc-vfio-nvme-s2", "machine": "bosc",
+      "dt": "kmh-bosc-soc-1die16c-pcie-iommu", "cpus": 16,
+      "group": "native-iommu", "tier": "full",
+      "inner": "vfio-nvme-s2", "nvme_roots": 1,
+      "tests": ["boot", "thp-default", "native-nvme", "inner-vfio-nvme-s2"],
+      "assets": ["rootfs"], "timeout": 3600, "child_timeout": 3000
+    },
+    {
+      "id": "kmh-mm-full",
+      "dt": "kmh-v2-4core",
+      "cpus": 4,
+      "tests": [
+        "boot",
+        "thp-default",
+        "mm-uffd",
+        "mm-khugepaged",
+        "mm-thp",
+        "mm-zram"
+      ],
+      "group": "mm",
+      "tier": "full",
+      "machine": "kmh",
+      "timeout": 3600,
+      "assets": [
+        "rootfs"
+      ]
+    },
+    {
+      "id": "kmh-riscv-full",
+      "dt": "kmh-v2-4core",
+      "cpus": 4,
+      "tests": [
+        "boot",
+        "thp-default",
+        "riscv-vector",
+        "riscv-sigreturn",
+        "riscv-mmap"
+      ],
+      "group": "riscv",
+      "tier": "full",
+      "machine": "kmh",
+      "timeout": 3600,
+      "assets": [
+        "rootfs"
+      ]
+    },
+    {
+      "id": "kmh-ltp-crypto",
+      "allowed_skips": {
+        "ltp-af_alg02": ["kernel doesn't support skcipher algorithm 'salsa20'"],
+        "ltp-af_alg04": ["kernel doesn't have hash algorithm 'vmac(?:64)?\\((?:aes|sm4|sm4-generic)\\)'"]
+      },
+      "machine": "kmh",
+      "dt": "kmh-v2-4core",
+      "cpus": 4,
+      "group": "crypto",
+      "tier": "full",
+      "tests": [
+        "boot",
+        "thp-default",
+        "ltp-af_alg01",
+        "ltp-af_alg02",
+        "ltp-af_alg03",
+        "ltp-af_alg04",
+        "ltp-af_alg05",
+        "ltp-af_alg06",
+        "ltp-af_alg07",
+        "ltp-af_alg08",
+        "ltp-pcrypt_aead01",
+        "ltp-crypto_user01",
+        "ltp-crypto_user02"
+      ],
+      "assets": [
+        "rootfs",
+        "ltp"
+      ],
+      "timeout": 3600
+    },
+    {
+      "id": "kmh-kvm-linux-direct", "machine": "kmh", "dt": "kmh-v2-1core",
+      "cpus": 1, "group": "kvm", "tier": "full", "inner": "direct",
+      "tests": ["boot", "thp-default", "inner-direct"],
+      "assets": ["rootfs"], "timeout": 3600, "child_timeout": 3000
+    },
+    {
+      "id": "kmh-kvm-linux-mmode", "machine": "kmh", "dt": "kmh-v2-1core",
+      "cpus": 1, "group": "kvm", "tier": "full", "inner": "mmode",
+      "capability_skips": {"inner-mmode": "M-mode IMSIC CSR emulation unavailable"},
+      "tests": ["boot", "thp-default", "inner-mmode"],
+      "assets": ["rootfs"], "timeout": 3600, "child_timeout": 3000
+    },
+    {
+      "id": "kmh-kvm-linux-nested", "machine": "kmh", "dt": "kmh-v2-1core",
+      "cpus": 1, "group": "kvm", "tier": "full", "inner": "nested",
+      "tests": ["boot", "thp-default", "inner-nested"],
+      "assets": ["rootfs"], "timeout": 7200, "child_timeout": 6600
+    },
+    {
+      "id": "kmh-kvm-genirq", "machine": "kmh", "dt": "kmh-v2-4core-genirq",
+      "cpus": 4, "group": "genirq", "tier": "full", "inner": "genirq", "devices": "genirq",
+      "tests": ["boot", "thp-default", "genirq-range", "genirq-same", "genirq-random", "inner-genirq"],
+      "assets": ["rootfs"], "timeout": 3600, "child_timeout": 3000
+    },
+    {
+      "id": "kmh-kvm-genirq-deferred-2vm", "machine": "kmh", "dt": "kmh-v2-4core-genirq",
+      "cpus": 4, "group": "genirq", "tier": "full", "inner": "deferred", "devices": "genirq",
+      "tests": ["boot", "thp-default", "inner-deferred"],
+      "assets": ["rootfs"], "timeout": 7200, "child_timeout": 6600
+    },
+    {
+      "id": "kmh-vfio-blk-s2", "machine": "kmh", "dt": "kmh-v2-1core-virtio-iommu",
+      "cpus": 1, "group": "virtio-iommu", "tier": "full", "inner": "vfio-s2",
+      "devices": "iommu,blk", "iommu_mode": "s2", "disk": true,
+      "tests": ["boot", "thp-default", "inner-vfio-s2"],
+      "assets": ["rootfs"], "timeout": 3600, "child_timeout": 3000
+    },
+    {
+      "id": "kmh-vfio-blk-s1s2", "machine": "kmh", "dt": "kmh-v2-1core-virtio-iommu",
+      "cpus": 1, "group": "virtio-iommu", "tier": "full", "inner": "vfio-s1s2",
+      "devices": "iommu,blk", "iommu_mode": "two-stage", "disk": true,
+      "tests": ["boot", "thp-default", "inner-vfio-s1s2"],
+      "assets": ["rootfs"], "timeout": 3600, "child_timeout": 3000
+    },
+    {
+      "id": "kmh-vfio-genirq-aia-dma", "machine": "kmh", "dt": "kmh-v2-1core-genirq-iommu",
+      "cpus": 1, "group": "virtio-iommu", "tier": "full", "inner": "vfio-genirq",
+      "devices": "iommu,genirq", "iommu_mode": "s2", "iommu_devices": "genirq",
+      "tests": ["boot", "thp-default", "inner-vfio-genirq"],
+      "assets": ["rootfs"], "timeout": 3600, "child_timeout": 3000
+    }
+  ]
+}
