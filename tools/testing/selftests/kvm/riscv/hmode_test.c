@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Test the software-emulated RISC-V H extension with an HS-to-VS sret. */
+/* Test software-emulated RISC-V H-mode transitions and HENVCFG isolation. */
 #include <errno.h>
 
 #include "kvm_util.h"
@@ -70,6 +70,142 @@ static void guest_code(void)
 	__builtin_unreachable();
 }
 
+/* L1 must retain its PBMT mappings while changing L2's HENVCFG. */
+#define TEST_PTE_PBMT_NC (1ULL << 61)
+#define TEST_DATA 0x12345678UL
+
+static unsigned long *pbmt_page;
+static unsigned long expected_cause;
+static unsigned long nested_traps;
+
+extern void henvcfg_enter_l2(unsigned long *page);
+extern char henvcfg_return[];
+
+asm(
+".pushsection .text\n"
+".balign 4\n"
+".global henvcfg_enter_l2\n"
+"henvcfg_enter_l2:\n"
+"  la t0, 1f\n"
+"  csrw sepc, t0\n"
+"  li t0, 0x180\n" /* HSTATUS.SPV | SPVP */
+"  csrs 0x600, t0\n"
+"  li t0, 0x100\n" /* SSTATUS.SPP */
+"  csrs sstatus, t0\n"
+"  sret\n"
+"1: ld t0, 0(a0)\n"
+"  ebreak\n"
+"2: j 2b\n"
+".global henvcfg_return\n"
+"henvcfg_return:\n"
+"  ret\n"
+".popsection\n"
+);
+
+static void henvcfg_trap(struct pt_regs *regs)
+{
+	GUEST_ASSERT(csr_read(CSR_HSTATUS) & HSTATUS_SPV);
+	GUEST_ASSERT_EQ(regs->cause, expected_cause);
+	if (expected_cause == EXC_LOAD_PAGE_FAULT)
+		GUEST_ASSERT_EQ(regs->badaddr, (unsigned long)pbmt_page);
+	/* This is an L1 access, even when L2's PBMTE was clear. */
+	asm volatile("sfence.vma" ::: "memory");
+	GUEST_ASSERT_EQ(READ_ONCE(*pbmt_page), TEST_DATA);
+	nested_traps++;
+	csr_clear(CSR_HSTATUS, HSTATUS_SPV);
+	regs->status |= SR_SPP;
+	regs->epc = (unsigned long)henvcfg_return;
+}
+
+static void guest_henvcfg(void)
+{
+	unsigned long envcfg;
+	int i;
+
+	csr_write(CSR_HEDELEG, 0);
+	csr_write(CSR_HGATP, 0);
+	csr_write(CSR_VSATP, csr_read(CSR_SATP));
+	csr_write(CSR_VSSTATUS, SR_SPP | SR_SPIE);
+	GUEST_ASSERT_EQ(READ_ONCE(*pbmt_page), TEST_DATA);
+
+	for (i = 0; i < 4; i++) {
+		envcfg = (i & 1) ? ENVCFG_PBMTE : 0;
+		csr_write(CSR_HENVCFG, envcfg);
+		GUEST_ASSERT_EQ(csr_read(CSR_HENVCFG), envcfg);
+		/* Force vcpu_put/load, where the original overwrite took effect. */
+		GUEST_SYNC(i);
+		asm volatile("sfence.vma" ::: "memory");
+		GUEST_ASSERT_EQ(READ_ONCE(*pbmt_page), TEST_DATA);
+		expected_cause = (i & 1) ? EXC_BREAKPOINT : EXC_LOAD_PAGE_FAULT;
+		henvcfg_enter_l2(pbmt_page);
+		GUEST_ASSERT_EQ(nested_traps, i + 1);
+		GUEST_ASSERT_EQ(READ_ONCE(*pbmt_page), TEST_DATA);
+	}
+	GUEST_DONE();
+}
+
+static void set_pbmt_pte(struct kvm_vm *vm, vm_vaddr_t gva)
+{
+	uint64_t *table = addr_gpa2hva(vm, vm->pgd);
+	uint64_t *pte;
+	int level;
+
+	for (level = vm->pgtable_levels - 1; level >= 0; level--) {
+		pte = &table[(gva >> (12 + 9 * level)) & 0x1ff];
+		TEST_ASSERT(*pte & PGTBL_PTE_VALID_MASK, "missing PTE");
+		if (!level) {
+			*pte |= TEST_PTE_PBMT_NC;
+			return;
+		}
+		table = addr_gpa2hva(vm,
+			(*pte & PGTBL_PTE_ADDR_MASK) << 2);
+	}
+}
+
+static void test_henvcfg(void)
+{
+	struct kvm_vm *vm = vm_create(1);
+	struct kvm_vcpu *vcpu;
+	struct ucall uc;
+	vm_vaddr_t page;
+	int stage = 0;
+
+	vm_enable_cap(vm, KVM_CAP_RISCV_NESTED, 0);
+	vcpu = vm_vcpu_add(vm, 0, guest_henvcfg);
+	if (!__vcpu_has_isa_ext(vcpu, KVM_RISCV_ISA_EXT_SVPBMT)) {
+		print_skip("nested HENVCFG PBMT test needs Svpbmt");
+		kvm_vm_free(vm);
+		return;
+	}
+	page = vm_vaddr_alloc_page(vm);
+	*(unsigned long *)addr_gva2hva(vm, page) = TEST_DATA;
+	pbmt_page = (unsigned long *)page;
+	sync_global_to_guest(vm, pbmt_page);
+	set_pbmt_pte(vm, page);
+	vm_init_vector_tables(vm);
+	vcpu_init_vector_tables(vcpu);
+	vm_install_exception_handler(vm, EXC_LOAD_PAGE_FAULT, henvcfg_trap);
+	vm_install_exception_handler(vm, EXC_BREAKPOINT, henvcfg_trap);
+
+	for (;;) {
+		vcpu_run(vcpu);
+		TEST_ASSERT_KVM_EXIT_REASON(vcpu, UCALL_EXIT_REASON);
+		switch (get_ucall(vcpu, &uc)) {
+		case UCALL_SYNC:
+			TEST_ASSERT_EQ(uc.args[1], stage++);
+			break;
+		case UCALL_DONE:
+			TEST_ASSERT_EQ(stage, 4);
+			kvm_vm_free(vm);
+			return;
+		case UCALL_ABORT:
+			REPORT_GUEST_ASSERT(uc);
+			break;
+		default:
+			TEST_FAIL("unexpected ucall %lu", uc.cmd);
+		}
+	}
+}
 int main(void)
 {
 	struct kvm_vcpu *vcpu;
@@ -100,5 +236,6 @@ int main(void)
 	TEST_ASSERT_EQ(hs_htval, 0);
 
 	kvm_vm_free(vm);
+	test_henvcfg();
 	return 0;
 }

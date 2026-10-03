@@ -458,6 +458,7 @@ int kvm_riscv_vcpu_mmode_check_interrupt(struct kvm_vcpu *vcpu);
 
 void kvm_riscv_vcpu_hmode_reset(struct kvm_vcpu *vcpu);
 bool kvm_riscv_vcpu_hmode_active(struct kvm_vcpu *vcpu);
+u64 kvm_riscv_vcpu_hmode_henvcfg(struct kvm_vcpu *vcpu);
 void kvm_riscv_vcpu_hmode_set_active(struct kvm_vcpu *vcpu, bool active);
 int kvm_riscv_vcpu_hmode_csr_rmw(struct kvm_vcpu *vcpu,
 				 unsigned int csr_num,

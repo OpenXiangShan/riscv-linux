@@ -153,6 +153,7 @@ static void hmode_sync_controls(struct kvm_vcpu *vcpu)
 	struct kvm_vcpu_hmode *h = &vcpu->arch.hmode;
 	struct kvm_vcpu_config *cfg = &vcpu->arch.cfg;
 	unsigned long controls = HSTATUS_VTSR | HSTATUS_VTW | HSTATUS_VTVM;
+	u64 henvcfg = kvm_riscv_vcpu_hmode_henvcfg(vcpu);
 
 	if (vcpu->kvm->arch.m_mode) {
 		cfg->hedeleg = kvm_riscv_vcpu_mmode_hedeleg(vcpu);
@@ -181,6 +182,10 @@ static void hmode_sync_controls(struct kvm_vcpu *vcpu)
 	ncsr_write(CSR_HEDELEG, cfg->hedeleg);
 	ncsr_write(CSR_HIDELEG, cfg->hideleg);
 	ncsr_write(CSR_HCOUNTEREN, cfg->hcounteren);
+	ncsr_write(CSR_HENVCFG, henvcfg);
+#ifdef CONFIG_32BIT
+	ncsr_write(CSR_HENVCFGH, henvcfg >> 32);
+#endif
 }
 
 static void hmode_switch(struct kvm_vcpu *vcpu, bool active)
@@ -225,6 +230,18 @@ void kvm_riscv_vcpu_hmode_reset(struct kvm_vcpu *vcpu)
 bool kvm_riscv_vcpu_hmode_active(struct kvm_vcpu *vcpu)
 {
 	return vcpu->kvm->arch.nested && vcpu->arch.hmode.active;
+}
+
+u64 kvm_riscv_vcpu_hmode_henvcfg(struct kvm_vcpu *vcpu)
+{
+	u64 root = vcpu->arch.cfg.henvcfg;
+	u64 gated = ENVCFG_PBMTE | ENVCFG_STCE | ENVCFG_ADUE;
+
+	/* cfg belongs to L1; the emulated HENVCFG controls only L2. */
+	if (!kvm_riscv_vcpu_hmode_active(vcpu))
+		return root;
+
+	return vcpu->arch.hmode.henvcfg & ~(gated & ~root);
 }
 
 void kvm_riscv_vcpu_hmode_set_active(struct kvm_vcpu *vcpu, bool active)
@@ -321,7 +338,7 @@ int kvm_riscv_vcpu_hmode_csr_rmw(struct kvm_vcpu *vcpu,
 		wr_mask = hmode_henvcfg_write_mask(vcpu, old, new_val,
 						   wr_mask);
 		h->henvcfg = hmode_rmw(old, new_val, wr_mask);
-		vcpu->arch.cfg.henvcfg = h->henvcfg;
+		/* Install this bank only on entry to L2, never over L1's cfg. */
 		return KVM_INSN_CONTINUE_NEXT_SEPC;
 	case CSR_HSTATEEN0:
 		old = h->hstateen0;
