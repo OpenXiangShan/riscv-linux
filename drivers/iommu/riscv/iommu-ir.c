@@ -177,7 +177,7 @@ static void riscv_iommu_ir_msitbl_clear(struct riscv_iommu_domain *domain)
 static void riscv_iommu_ir_msiptp_update(struct riscv_iommu_domain *domain)
 {
 	struct riscv_iommu_bond *bond;
-	struct riscv_iommu_device *iommu, *prev;
+	struct riscv_iommu_device *iommu;
 	struct riscv_iommu_dc new_dc = {
 		.ta = FIELD_PREP(RISCV_IOMMU_PC_TA_PSCID, domain->pscid) |
 		      RISCV_IOMMU_PC_TA_V,
@@ -206,14 +206,10 @@ static void riscv_iommu_ir_msiptp_update(struct riscv_iommu_domain *domain)
 
 	rcu_read_lock();
 
-	prev = NULL;
+	/* Each device has its own DC, even when it shares an IOMMU instance. */
 	list_for_each_entry_rcu(bond, &domain->bonds, list) {
 		iommu = dev_to_iommu(bond->dev);
-		if (iommu == prev)
-			continue;
-
 		riscv_iommu_iodir_update(iommu, bond->dev, &new_dc);
-		prev = iommu;
 	}
 
 	rcu_read_unlock();
