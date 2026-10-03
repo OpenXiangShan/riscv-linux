@@ -28,6 +28,54 @@ enum {
 
 static bool isa_ext_cant_disable[KVM_RISCV_ISA_EXT_MAX];
 
+static bool reg_available(struct kvm_vcpu *vcpu, __u64 reg)
+{
+	unsigned long value;
+	int ret = __vcpu_get_reg(vcpu, reg, &value);
+
+	TEST_ASSERT(!ret || (ret == -1 && errno == ENOENT),
+		    "Unexpected GET_ONE_REG error for %#llx: %d", reg, errno);
+	return !ret;
+}
+
+bool check_supported_reg(struct kvm_vcpu *vcpu, __u64 reg)
+{
+	__u64 feature = 0;
+	bool supported = true;
+
+	switch (reg & ~REG_MASK) {
+	case KVM_REG_RISCV_CONFIG | KVM_REG_RISCV_CONFIG_REG(zicbom_block_size):
+		feature = RISCV_ISA_EXT_REG(KVM_RISCV_ISA_EXT_ZICBOM);
+		break;
+	case KVM_REG_RISCV_CONFIG | KVM_REG_RISCV_CONFIG_REG(zicboz_block_size):
+		feature = RISCV_ISA_EXT_REG(KVM_RISCV_ISA_EXT_ZICBOZ);
+		break;
+	case KVM_REG_RISCV_CONFIG | KVM_REG_RISCV_CONFIG_REG(zicbop_block_size):
+		feature = RISCV_ISA_EXT_REG(KVM_RISCV_ISA_EXT_ZICBOP);
+		break;
+	default:
+		break;
+	}
+	if (feature) {
+		/* ISA register visibility is independent of its enabled value. */
+		supported = reg_available(vcpu, feature);
+	} else if ((reg & (KVM_REG_RISCV_TYPE_MASK | KVM_REG_RISCV_SUBTYPE_MASK)) ==
+		   (KVM_REG_RISCV_SBI_STATE | KVM_REG_RISCV_SBI_FWFT)) {
+		__u64 first = reg - ((reg & 0xffff) % 3);
+
+		/* Each FWFT feature exposes enable/flags/value as one group. */
+		supported = reg_available(vcpu, first);
+		if (!supported) {
+			TEST_ASSERT(!reg_available(vcpu, first + 1) &&
+				    !reg_available(vcpu, first + 2),
+				    "Partially exposed FWFT feature %#llx", first);
+		}
+	}
+	if (!supported)
+		printf("Register %#llx skipped [reason: host feature unavailable]\n", reg);
+	return supported;
+}
+
 bool filter_reg(__u64 reg)
 {
 	switch (reg & ~REG_MASK) {
