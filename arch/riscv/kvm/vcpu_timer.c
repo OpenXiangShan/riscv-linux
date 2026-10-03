@@ -39,6 +39,25 @@ static u64 kvm_riscv_delta_cycles2ns(u64 cycles,
 	return delta_ns;
 }
 
+static u64 kvm_riscv_vcpu_timer_delta_ns(struct kvm_vcpu *vcpu,
+					bool include_nested)
+{
+	struct kvm_vcpu_timer *t = &vcpu->arch.timer;
+	struct kvm_guest_timer *gt = &vcpu->kvm->arch.timer;
+	struct kvm_vcpu_hmode *h = &vcpu->arch.hmode;
+	u64 delta = kvm_riscv_delta_cycles2ns(t->next_cycles, gt, t);
+	u64 now, nested_delta;
+
+	if (!include_nested || !kvm_riscv_vcpu_hmode_active(vcpu) ||
+	    !(h->henvcfg & ENVCFG_STCE))
+		return delta;
+
+	now = kvm_riscv_current_cycles(gt) + h->htimedelta;
+	nested_delta = now < h->vs.vstimecmp ? h->vs.vstimecmp - now : 0;
+	nested_delta = (nested_delta * gt->nsec_mult) >> gt->nsec_shift;
+	return min(delta, nested_delta);
+}
+
 static enum hrtimer_restart kvm_riscv_vcpu_hrtimer_expired(struct hrtimer *h)
 {
 	u64 delta_ns;
@@ -111,10 +130,10 @@ static enum hrtimer_restart kvm_riscv_vcpu_vstimer_expired(struct hrtimer *h)
 	u64 delta_ns;
 	struct kvm_vcpu_timer *t = container_of(h, struct kvm_vcpu_timer, hrt);
 	struct kvm_vcpu *vcpu = container_of(t, struct kvm_vcpu, arch.timer);
-	struct kvm_guest_timer *gt = &vcpu->kvm->arch.timer;
 
-	if (kvm_riscv_current_cycles(gt) < t->next_cycles) {
-		delta_ns = kvm_riscv_delta_cycles2ns(t->next_cycles, gt, t);
+	delta_ns = kvm_riscv_vcpu_timer_delta_ns(vcpu,
+					       kvm_vcpu_is_blocking(vcpu));
+	if (delta_ns) {
 		hrtimer_forward_now(&t->hrt, ktime_set(0, delta_ns));
 		return HRTIMER_RESTART;
 	}
@@ -127,26 +146,22 @@ static enum hrtimer_restart kvm_riscv_vcpu_vstimer_expired(struct hrtimer *h)
 
 bool kvm_riscv_vcpu_timer_pending(struct kvm_vcpu *vcpu)
 {
-	struct kvm_vcpu_timer *t = &vcpu->arch.timer;
-	struct kvm_guest_timer *gt = &vcpu->kvm->arch.timer;
-
-	if (!kvm_riscv_delta_cycles2ns(t->next_cycles, gt, t) ||
+	if (!kvm_riscv_vcpu_timer_delta_ns(vcpu, true) ||
 	    kvm_riscv_vcpu_has_interrupts(vcpu, 1UL << IRQ_VS_TIMER))
 		return true;
 	else
 		return false;
 }
 
-static void kvm_riscv_vcpu_timer_blocking(struct kvm_vcpu *vcpu)
+static void kvm_riscv_vcpu_timer_arm(struct kvm_vcpu *vcpu, bool blocking)
 {
 	struct kvm_vcpu_timer *t = &vcpu->arch.timer;
-	struct kvm_guest_timer *gt = &vcpu->kvm->arch.timer;
 	u64 delta_ns;
 
 	if (!t->init_done)
 		return;
 
-	delta_ns = kvm_riscv_delta_cycles2ns(t->next_cycles, gt, t);
+	delta_ns = kvm_riscv_vcpu_timer_delta_ns(vcpu, blocking);
 	hrtimer_start(&t->hrt, ktime_set(0, delta_ns), HRTIMER_MODE_REL);
 	t->next_set = true;
 }
@@ -288,18 +303,24 @@ int kvm_riscv_vcpu_timer_reset(struct kvm_vcpu *vcpu)
 static void kvm_riscv_vcpu_update_timedelta(struct kvm_vcpu *vcpu)
 {
 	struct kvm_guest_timer *gt = &vcpu->kvm->arch.timer;
+	u64 delta = gt->time_delta;
+
+	if (kvm_riscv_vcpu_hmode_active(vcpu))
+		delta += vcpu->arch.hmode.htimedelta;
 
 #if defined(CONFIG_32BIT)
-	ncsr_write(CSR_HTIMEDELTA, (u32)(gt->time_delta));
-	ncsr_write(CSR_HTIMEDELTAH, (u32)(gt->time_delta >> 32));
+	ncsr_write(CSR_HTIMEDELTA, (u32)delta);
+	ncsr_write(CSR_HTIMEDELTAH, (u32)(delta >> 32));
 #else
-	ncsr_write(CSR_HTIMEDELTA, gt->time_delta);
+	ncsr_write(CSR_HTIMEDELTA, delta);
 #endif
 }
 
 void kvm_riscv_vcpu_timer_restore(struct kvm_vcpu *vcpu)
 {
 	struct kvm_vcpu_timer *t = &vcpu->arch.timer;
+	bool nested = kvm_riscv_vcpu_hmode_active(vcpu);
+	u64 compare = nested ? vcpu->arch.hmode.vs.vstimecmp : t->next_cycles;
 
 	kvm_riscv_vcpu_update_timedelta(vcpu);
 
@@ -307,10 +328,10 @@ void kvm_riscv_vcpu_timer_restore(struct kvm_vcpu *vcpu)
 		return;
 
 #if defined(CONFIG_32BIT)
-	ncsr_write(CSR_VSTIMECMP, (u32)t->next_cycles);
-	ncsr_write(CSR_VSTIMECMPH, (u32)(t->next_cycles >> 32));
+	ncsr_write(CSR_VSTIMECMP, (u32)compare);
+	ncsr_write(CSR_VSTIMECMPH, (u32)(compare >> 32));
 #else
-	ncsr_write(CSR_VSTIMECMP, t->next_cycles);
+	ncsr_write(CSR_VSTIMECMP, compare);
 #endif
 
 	/* timer should be enabled for the remaining operations */
@@ -318,21 +339,29 @@ void kvm_riscv_vcpu_timer_restore(struct kvm_vcpu *vcpu)
 		return;
 
 	kvm_riscv_vcpu_timer_unblocking(vcpu);
+	/* L1's SSTC deadline must still wake it while hardware runs L2. */
+	if (nested)
+		kvm_riscv_vcpu_timer_arm(vcpu, false);
 }
 
 void kvm_riscv_vcpu_timer_sync(struct kvm_vcpu *vcpu)
 {
 	struct kvm_vcpu_timer *t = &vcpu->arch.timer;
+	u64 compare;
 
 	if (!t->sstc_enabled)
 		return;
 
 #if defined(CONFIG_32BIT)
-	t->next_cycles = ncsr_read(CSR_VSTIMECMP);
-	t->next_cycles |= (u64)ncsr_read(CSR_VSTIMECMPH) << 32;
+	compare = ncsr_read(CSR_VSTIMECMP);
+	compare |= (u64)ncsr_read(CSR_VSTIMECMPH) << 32;
 #else
-	t->next_cycles = ncsr_read(CSR_VSTIMECMP);
+	compare = ncsr_read(CSR_VSTIMECMP);
 #endif
+	if (kvm_riscv_vcpu_hmode_active(vcpu))
+		vcpu->arch.hmode.vs.vstimecmp = compare;
+	else
+		t->next_cycles = compare;
 }
 
 void kvm_riscv_vcpu_timer_save(struct kvm_vcpu *vcpu)
@@ -368,7 +397,7 @@ void kvm_riscv_vcpu_timer_save(struct kvm_vcpu *vcpu)
 		return;
 
 	if (kvm_vcpu_is_blocking(vcpu))
-		kvm_riscv_vcpu_timer_blocking(vcpu);
+		kvm_riscv_vcpu_timer_arm(vcpu, true);
 }
 
 void kvm_riscv_guest_timer_init(struct kvm *kvm)

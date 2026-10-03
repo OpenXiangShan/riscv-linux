@@ -206,6 +206,221 @@ static void test_henvcfg(void)
 		}
 	}
 }
+
+#define TEST_TIMEDELTA (1UL << 60)
+#define TEST_ROOT_COMPARE (~0UL - 0x100000)
+
+static unsigned long nested_time __used;
+static unsigned long root_time_before;
+static unsigned long timer_traps;
+extern void timer_enter_l2(void);
+extern char timer_return[];
+
+asm(
+".pushsection .text\n"
+".balign 4\n"
+".global timer_enter_l2\n"
+"timer_enter_l2:\n"
+"  la t0, 1f\n"
+"  csrw sepc, t0\n"
+"  li t0, 0x180\n"
+"  csrs 0x600, t0\n"
+"  li t0, 0x100\n"
+"  csrs sstatus, t0\n"
+"  sret\n"
+"1: csrr t0, time\n"
+"  la t1, nested_time\n"
+"  sd t0, 0(t1)\n"
+"  li t0, -1\n"
+"  csrw 0x14d, t0\n"
+"  ebreak\n"
+"2: j 2b\n"
+".global timer_return\n"
+"timer_return:\n"
+"  ret\n"
+".popsection\n"
+);
+
+static void timer_trap(struct pt_regs *regs)
+{
+	GUEST_ASSERT(csr_read(CSR_HSTATUS) & HSTATUS_SPV);
+	GUEST_ASSERT_EQ(regs->cause, EXC_BREAKPOINT);
+	GUEST_ASSERT_EQ(csr_read(CSR_STIMECMP), TEST_ROOT_COMPARE);
+	GUEST_ASSERT_EQ(csr_read(CSR_VSTIMECMP), ~0UL);
+	GUEST_ASSERT(READ_ONCE(nested_time) >= root_time_before + TEST_TIMEDELTA);
+	GUEST_ASSERT(READ_ONCE(nested_time) <= csr_read(CSR_TIME) + TEST_TIMEDELTA);
+	timer_traps++;
+	csr_clear(CSR_HSTATUS, HSTATUS_SPV);
+	regs->status |= SR_SPP;
+	regs->epc = (unsigned long)timer_return;
+}
+
+static void guest_timer_banks(void)
+{
+	int i;
+
+	csr_write(CSR_HEDELEG, 0);
+	csr_write(CSR_HGATP, 0);
+	csr_write(CSR_VSATP, csr_read(CSR_SATP));
+	csr_write(CSR_VSSTATUS, SR_SPP | SR_SPIE);
+	csr_write(CSR_HENVCFG, ENVCFG_STCE);
+	csr_write(CSR_HCOUNTEREN, 2);
+	csr_write(CSR_HTIMEDELTA, TEST_TIMEDELTA);
+	csr_write(CSR_STIMECMP, TEST_ROOT_COMPARE);
+	for (i = 0; i < 4; i++) {
+		csr_write(CSR_VSTIMECMP, ~0UL - 1);
+		root_time_before = csr_read(CSR_TIME);
+		timer_enter_l2();
+		GUEST_ASSERT_EQ(timer_traps, i + 1);
+		GUEST_SYNC(i);
+		GUEST_ASSERT_EQ(csr_read(CSR_STIMECMP), TEST_ROOT_COMPARE);
+		GUEST_ASSERT_EQ(csr_read(CSR_VSTIMECMP), ~0UL);
+	}
+	GUEST_DONE();
+}
+
+static void test_timer_banks(void)
+{
+	struct kvm_vm *vm = vm_create(1);
+	struct kvm_vcpu *vcpu;
+	struct ucall uc;
+	int stage = 0;
+
+	vm_enable_cap(vm, KVM_CAP_RISCV_NESTED, 0);
+	vcpu = vm_vcpu_add(vm, 0, guest_timer_banks);
+	if (!__vcpu_has_isa_ext(vcpu, KVM_RISCV_ISA_EXT_SSTC)) {
+		print_skip("nested timer bank test needs Sstc");
+		kvm_vm_free(vm);
+		return;
+	}
+	vm_init_vector_tables(vm);
+	vcpu_init_vector_tables(vcpu);
+	vm_install_exception_handler(vm, EXC_BREAKPOINT, timer_trap);
+	for (;;) {
+		vcpu_run(vcpu);
+		TEST_ASSERT_KVM_EXIT_REASON(vcpu, UCALL_EXIT_REASON);
+		switch (get_ucall(vcpu, &uc)) {
+		case UCALL_SYNC:
+			TEST_ASSERT_EQ(uc.args[1], stage++);
+			break;
+		case UCALL_DONE:
+			TEST_ASSERT_EQ(stage, 4);
+			kvm_vm_free(vm);
+			return;
+		case UCALL_ABORT:
+			REPORT_GUEST_ASSERT(uc);
+			break;
+		default:
+			TEST_FAIL("unexpected ucall %lu", uc.cmd);
+		}
+	}
+}
+
+static unsigned long timer_frequency;
+static unsigned long root_deadline;
+static unsigned long wakeup_traps;
+extern void timer_wait_l2(unsigned long deadline, unsigned long use_wfi);
+extern char timer_wait_return[];
+
+asm(
+".pushsection .text\n"
+".balign 4\n"
+".global timer_wait_l2\n"
+"timer_wait_l2:\n"
+"  la t0, 1f\n"
+"  csrw sepc, t0\n"
+"  li t0, 0x180\n"
+"  csrs 0x600, t0\n"
+"  li t0, 0x100\n"
+"  csrs sstatus, t0\n"
+"  sret\n"
+"1: beqz a1, 2f\n"
+"  wfi\n"
+"2: csrr t0, time\n"
+"  bltu t0, a0, 1b\n"
+"  ebreak\n"
+"3: j 3b\n"
+".global timer_wait_return\n"
+"timer_wait_return:\n"
+"  ret\n"
+".popsection\n"
+);
+
+static void root_timer_trap(struct pt_regs *regs)
+{
+	GUEST_ASSERT(csr_read(CSR_HSTATUS) & HSTATUS_SPV);
+	GUEST_ASSERT_EQ(regs->cause, CAUSE_IRQ_FLAG | IRQ_S_TIMER);
+	GUEST_ASSERT(csr_read(CSR_TIME) >= root_deadline);
+	csr_write(CSR_STIMECMP, ~0UL);
+	wakeup_traps++;
+	csr_clear(CSR_HSTATUS, HSTATUS_SPV);
+	regs->status |= SR_SPP;
+	regs->epc = (unsigned long)timer_wait_return;
+}
+
+static void guest_timer_wakeup(void)
+{
+	int i;
+
+	csr_write(CSR_HEDELEG, 0);
+	csr_write(CSR_HGATP, 0);
+	csr_write(CSR_VSATP, csr_read(CSR_SATP));
+	csr_write(CSR_VSSTATUS, SR_SPP | SR_SPIE);
+	csr_write(CSR_HENVCFG, ENVCFG_STCE);
+	csr_write(CSR_HCOUNTEREN, 2);
+	csr_write(CSR_VSTIMECMP, ~0UL);
+	csr_set(CSR_SIE, 1UL << IRQ_S_TIMER);
+	for (i = 0; i < 4; i++) {
+		root_deadline = csr_read(CSR_TIME) + timer_frequency / 20;
+		csr_write(CSR_STIMECMP, root_deadline);
+		timer_wait_l2(root_deadline + timer_frequency * 2, i & 1);
+		GUEST_ASSERT_EQ(wakeup_traps, i + 1);
+		GUEST_SYNC(i);
+		GUEST_ASSERT_EQ(csr_read(CSR_STIMECMP), ~0UL);
+	}
+	GUEST_DONE();
+}
+
+static void test_timer_wakeup(void)
+{
+	struct kvm_vm *vm = vm_create(1);
+	struct kvm_vcpu *vcpu;
+	struct ucall uc;
+	int stage = 0;
+
+	vm_enable_cap(vm, KVM_CAP_RISCV_NESTED, 0);
+	vcpu = vm_vcpu_add(vm, 0, guest_timer_wakeup);
+	if (!__vcpu_has_isa_ext(vcpu, KVM_RISCV_ISA_EXT_SSTC)) {
+		print_skip("nested timer wakeup test needs Sstc");
+		kvm_vm_free(vm);
+		return;
+	}
+	timer_frequency = vcpu_get_reg(vcpu, RISCV_TIMER_REG(frequency));
+	sync_global_to_guest(vm, timer_frequency);
+	vm_init_vector_tables(vm);
+	vcpu_init_vector_tables(vcpu);
+	vm_install_interrupt_handler(vm, root_timer_trap);
+	vm_install_exception_handler(vm, EXC_BREAKPOINT, root_timer_trap);
+	for (;;) {
+		vcpu_run(vcpu);
+		TEST_ASSERT_KVM_EXIT_REASON(vcpu, UCALL_EXIT_REASON);
+		switch (get_ucall(vcpu, &uc)) {
+		case UCALL_SYNC:
+			TEST_ASSERT_EQ(uc.args[1], stage++);
+			break;
+		case UCALL_DONE:
+			TEST_ASSERT_EQ(stage, 4);
+			kvm_vm_free(vm);
+			return;
+		case UCALL_ABORT:
+			REPORT_GUEST_ASSERT(uc);
+			break;
+		default:
+			TEST_FAIL("unexpected ucall %lu", uc.cmd);
+		}
+	}
+}
+
 int main(void)
 {
 	struct kvm_vcpu *vcpu;
@@ -237,5 +452,7 @@ int main(void)
 
 	kvm_vm_free(vm);
 	test_henvcfg();
+	test_timer_banks();
+	test_timer_wakeup();
 	return 0;
 }

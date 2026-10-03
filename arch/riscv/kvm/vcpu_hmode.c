@@ -197,15 +197,20 @@ static void hmode_switch(struct kvm_vcpu *vcpu, bool active)
 	if (h->active == active)
 		return;
 
+	/* A scheduling save must see one complete bank, never a mixture. */
+	preempt_disable();
 	hmode_save_vs(from);
+	kvm_riscv_vcpu_timer_sync(vcpu);
 	hmode_load_vs(to);
 	hmode_copy_to_guest_csr(vcpu, to);
 	h->active = active;
 	hmode_sync_controls(vcpu);
+	kvm_riscv_vcpu_timer_restore(vcpu);
 	kvm_riscv_mmu_update_hgatp(vcpu);
 	kvm_riscv_local_hfence_gvma_all();
 	kvm_riscv_local_hfence_vvma_all(
 		READ_ONCE(vcpu->kvm->arch.vmid.vmid));
+	preempt_enable();
 }
 
 void kvm_riscv_vcpu_hmode_reset(struct kvm_vcpu *vcpu)
@@ -581,6 +586,11 @@ int kvm_riscv_vcpu_hmode_check_interrupt(struct kvm_vcpu *vcpu)
 	hs_ie |= h->hs.vsie & ~IRQ_LOCAL_MASK;
 	root_hvip = READ_ONCE(vcpu->arch.guest_csr.hvip) |
 		    READ_ONCE(vcpu->arch.irqs_pending[0]);
+	if (vcpu->arch.timer.sstc_enabled &&
+	    (vcpu->arch.cfg.henvcfg & ENVCFG_STCE) &&
+	    get_cycles64() + vcpu->kvm->arch.timer.time_delta >=
+				vcpu->arch.timer.next_cycles)
+		root_hvip |= BIT(IRQ_VS_TIMER);
 	pending = root_hvip & hs_ie &
 		  KVM_RISCV_HIDELEG_MASK;
 	if (!pending)
@@ -595,7 +605,7 @@ int kvm_riscv_vcpu_hmode_check_interrupt(struct kvm_vcpu *vcpu)
 	else
 		return 0;
 
-	vcpu->arch.guest_csr.hvip |= BIT(irq);
+	/* SSTC timer pending is level state, not an HVIP bit. */
 	trap.scause = CAUSE_IRQ_FLAG | (irq - 1);
 	return kvm_riscv_vcpu_hmode_trap(vcpu, &trap);
 }
