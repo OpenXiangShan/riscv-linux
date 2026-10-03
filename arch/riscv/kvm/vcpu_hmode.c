@@ -205,6 +205,8 @@ static void hmode_switch(struct kvm_vcpu *vcpu, bool active)
 	hmode_copy_to_guest_csr(vcpu, to);
 	h->active = active;
 	hmode_sync_controls(vcpu);
+	/* A scheduling put must not save the outgoing interrupt bank. */
+	kvm_riscv_vcpu_update_hvip(vcpu);
 	kvm_riscv_vcpu_timer_restore(vcpu);
 	kvm_riscv_mmu_update_hgatp(vcpu);
 	kvm_riscv_local_hfence_gvma_all();

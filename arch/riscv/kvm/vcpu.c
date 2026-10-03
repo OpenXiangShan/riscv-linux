@@ -827,7 +827,7 @@ static int kvm_riscv_check_vcpu_requests(struct kvm_vcpu *vcpu)
 	return 1;
 }
 
-static void kvm_riscv_update_hvip(struct kvm_vcpu *vcpu)
+void kvm_riscv_vcpu_update_hvip(struct kvm_vcpu *vcpu)
 {
 	struct kvm_vcpu_aia_csr *aia = &vcpu->arch.aia_context.guest_csr;
 	struct kvm_vcpu_csr *csr = &vcpu->arch.guest_csr;
@@ -1063,7 +1063,7 @@ int kvm_arch_vcpu_ioctl_run(struct kvm_vcpu *vcpu)
 		kvm_riscv_vcpu_flush_interrupts(vcpu);
 
 		/* Update HVIP CSR for current CPU */
-		kvm_riscv_update_hvip(vcpu);
+		kvm_riscv_vcpu_update_hvip(vcpu);
 
 		if (kvm_riscv_vcpu_hmode_check_interrupt(vcpu) ||
 		    kvm_riscv_vcpu_mmode_check_interrupt(vcpu)) {

@@ -826,6 +826,118 @@ static void test_fp_vector(void)
 	kvm_vm_free(vm);
 }
 
+/* Exercise preemption while L2's pending state is switched back to L1. */
+#define IRQ_BANK_ROUNDS 4096
+#define TEST_ROOT_SIP_REG \
+	(KVM_REG_RISCV | KVM_REG_SIZE_ULONG | KVM_REG_RISCV_CSR | \
+	 KVM_REG_RISCV_CSR_GENERAL | KVM_REG_RISCV_CSR_REG(sip))
+
+extern void irq_bank_enter_l2(void);
+extern char irq_bank_return[];
+
+asm(
+".pushsection .text\n"
+".balign 4\n"
+".global irq_bank_enter_l2\n"
+"irq_bank_enter_l2:\n"
+"  la t0, 1f\n"
+"  csrw sepc, t0\n"
+"  li t0, 0x180\n"
+"  csrs 0x600, t0\n"
+"  li t0, 0x100\n"
+"  csrs sstatus, t0\n"
+"  sret\n"
+"1: ebreak\n"
+"2: j 2b\n"
+".global irq_bank_return\n"
+"irq_bank_return:\n"
+"  ret\n"
+".popsection\n"
+);
+
+static void irq_bank_trap(struct pt_regs *regs)
+{
+	GUEST_ASSERT(csr_read(CSR_HSTATUS) & HSTATUS_SPV);
+	GUEST_ASSERT_EQ(regs->cause, EXC_BREAKPOINT);
+	GUEST_ASSERT_EQ(csr_read(CSR_HVIP) &
+			(BIT(IRQ_VS_SOFT) | BIT(IRQ_VS_TIMER) | BIT(IRQ_VS_EXT)),
+			BIT(IRQ_VS_EXT));
+	GUEST_ASSERT_EQ(csr_read(CSR_HVIPRIO1), TEST_NESTED_IPRIO);
+	GUEST_ASSERT_EQ(csr_read(CSR_SIP) & BIT(IRQ_S_EXT), 0);
+	csr_clear(CSR_HSTATUS, HSTATUS_SPV);
+	regs->status |= SR_SPP;
+	regs->epc = (unsigned long)irq_bank_return;
+}
+
+static void guest_irq_bank(void)
+{
+	csr_write(CSR_HEDELEG, 0);
+	csr_write(CSR_HGATP, 0);
+	csr_write(CSR_VSATP, csr_read(CSR_SATP));
+	csr_write(CSR_VSSTATUS, SR_SPP | SR_SPIE);
+	csr_write(CSR_VSIE, 0);
+	csr_write(CSR_SIE, 0);
+	csr_write(CSR_HVIP, BIT(IRQ_VS_EXT));
+	csr_write(CSR_HVIPRIO1, TEST_NESTED_IPRIO);
+	for (unsigned long i = 0; i < IRQ_BANK_ROUNDS; i++) {
+		irq_bank_enter_l2();
+		GUEST_SYNC(i);
+	}
+	GUEST_DONE();
+}
+
+static void test_irq_bank(void)
+{
+	struct kvm_vm *vm = vm_create(1);
+	struct kvm_vcpu *vcpu;
+	struct sigaction sa = { .sa_handler = aia_context_alarm }, old_sa;
+	struct itimerval timer = { .it_interval.tv_usec = 100,
+				  .it_value.tv_usec = 100 };
+	struct itimerval stopped = {};
+	struct ucall uc;
+	unsigned long syncs = 0, signals = 0;
+	int ret;
+
+	vm_enable_cap(vm, KVM_CAP_RISCV_NESTED, 0);
+	vcpu = vm_vcpu_add(vm, 0, guest_irq_bank);
+	if (!__vcpu_has_isa_ext(vcpu, KVM_RISCV_ISA_EXT_SSAIA)) {
+		print_skip("nested interrupt bank test needs Ssaia");
+		kvm_vm_free(vm);
+		return;
+	}
+	vcpu_set_reg(vcpu, TEST_AIA_IPRIO1_REG, TEST_ROOT_IPRIO);
+	vm_init_vector_tables(vm);
+	vcpu_init_vector_tables(vcpu);
+	vm_install_exception_handler(vm, EXC_BREAKPOINT, irq_bank_trap);
+	TEST_ASSERT(!sigaction(SIGALRM, &sa, &old_sa), "sigaction failed");
+	TEST_ASSERT(!setitimer(ITIMER_REAL, &timer, NULL), "setitimer failed");
+	for (;;) {
+		ret = __vcpu_run(vcpu);
+		if (ret == -1 && errno == EINTR) {
+			signals++;
+			continue;
+		}
+		TEST_ASSERT_EQ(ret, 0);
+		TEST_ASSERT_KVM_EXIT_REASON(vcpu, UCALL_EXIT_REASON);
+		if (get_ucall(vcpu, &uc) == UCALL_ABORT)
+			REPORT_GUEST_ASSERT(uc);
+		TEST_ASSERT_EQ(vcpu_get_reg(vcpu, TEST_ROOT_SIP_REG) & BIT(IRQ_S_EXT), 0);
+		TEST_ASSERT_EQ(vcpu_get_reg(vcpu, TEST_AIA_IPRIO1_REG), TEST_ROOT_IPRIO);
+		if (uc.cmd == UCALL_SYNC) {
+			TEST_ASSERT_EQ(uc.args[1], syncs++);
+			continue;
+		}
+		TEST_ASSERT_EQ(uc.cmd, UCALL_DONE);
+		break;
+	}
+	TEST_ASSERT(!setitimer(ITIMER_REAL, &stopped, NULL), "stop timer failed");
+	TEST_ASSERT(!sigaction(SIGALRM, &old_sa, NULL), "restore sigaction failed");
+	TEST_ASSERT(signals, "no signal interrupted the bank-switch workload");
+	TEST_ASSERT_EQ(syncs, IRQ_BANK_ROUNDS);
+	puts("nested interrupt bank switching under preemption: PASS");
+	kvm_vm_free(vm);
+}
+
 int main(void)
 {
 	struct kvm_vcpu *vcpu;
@@ -863,5 +975,6 @@ int main(void)
 	test_aia(KVM_DEV_RISCV_AIA_MODE_HWACCEL);
 	test_aia_context();
 	test_fp_vector();
+	test_irq_bank();
 	return 0;
 }
