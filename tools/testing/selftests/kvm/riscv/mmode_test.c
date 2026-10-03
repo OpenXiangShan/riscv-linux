@@ -4,6 +4,7 @@
  */
 #include <errno.h>
 #include <pthread.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -209,6 +210,10 @@ static void guest_code(void)
 	guest_stage = STAGE_CSR;
 	guest_break();
 
+	/* S-mode needs a matching PMP entry even when SATP is Bare. */
+	csr_write(CSR_PMPADDR0, -1UL);
+	csr_write(CSR_PMPCFG0, PMP_A_NAPOT | PMP_R | PMP_W | PMP_X);
+
 	status = csr_read(CSR_MSTATUS);
 	status &= ~SR_MPP;
 	status |= KVM_RISCV_MODE_S << 11;
@@ -358,9 +363,65 @@ static void test_capability_lifecycle(void)
 	kvm_vm_free(vm);
 }
 
-int main(void)
+static void guest_probe_imsic(void)
+{
+	unsigned long select;
+
+	csr_write(CSR_MTVEC, (unsigned long)guest_m_trap_vector);
+	select = csr_read(CSR_MISELECT);
+	if (READ_ONCE(guest_exception_count))
+		goto done;
+	csr_write(CSR_MISELECT, 0x70); /* IMSIC EIDELIVERY */
+	if (READ_ONCE(guest_exception_count))
+		goto done;
+	csr_read(CSR_MIREG);
+	if (READ_ONCE(guest_exception_count))
+		goto done;
+	csr_write(CSR_MISELECT, select);
+done:
+	guest_stage = STAGE_COMPLETE;
+	guest_break();
+	for (;;)
+		asm volatile("wfi");
+}
+
+static int probe_imsic(void)
+{
+	struct kvm_guest_debug debug = { .control = KVM_GUESTDBG_ENABLE };
+	struct kvm_vm *vm = vm_create(1);
+	struct kvm_vcpu *vcpu;
+	unsigned long csr;
+
+	vm_enable_cap(vm, KVM_CAP_RISCV_M_MODE, 0);
+	vcpu = vm_vcpu_add(vm, 0, guest_probe_imsic);
+	setup_bare_mmode_vm(vm, vcpu);
+	vcpu_set_reg(vcpu, RISCV_CORE_REG(regs.pc),
+		     (unsigned long)guest_probe_imsic);
+	vcpu_guest_debug_set(vcpu, &debug);
+	run_to_break(vm, vcpu, STAGE_COMPLETE);
+	sync_global_from_guest(vm, guest_exception_count);
+	sync_global_from_guest(vm, guest_last_cause);
+	sync_global_from_guest(vm, guest_last_tval);
+	kvm_vm_free(vm);
+	if (guest_exception_count) {
+		TEST_ASSERT_EQ(guest_exception_count, 1);
+		TEST_ASSERT_EQ(guest_last_cause, EXC_INST_ILLEGAL);
+		csr = GET_CSR_NUM(guest_last_tval);
+		TEST_ASSERT(csr == CSR_MISELECT || csr == CSR_MIREG,
+			    "Unexpected illegal instruction %#lx", guest_last_tval);
+		printf("MMODE_IMSIC_UNSUPPORTED csr=%#lx\n", csr);
+		return KSFT_SKIP;
+	}
+	puts("MMODE_IMSIC_AVAILABLE");
+	return 0;
+}
+
+int main(int argc, char **argv)
 {
 	TEST_REQUIRE(kvm_has_cap(KVM_CAP_RISCV_M_MODE));
+	if (argc == 2 && !strcmp(argv[1], "--probe-imsic"))
+		return probe_imsic();
+	TEST_ASSERT_EQ(argc, 1);
 	test_capability_lifecycle();
 	return 0;
 }
