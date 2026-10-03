@@ -183,3 +183,9 @@ sphinx_*/
 
 # Rust analyzer configuration
 /rust-project.json
+
+# BOSC CI entrypoint and local job artifacts
+!/.gitlab-ci.yml
+!/.gitlab-ci.d/
+!/.gitlab-ci.d/bosc.yml
+/.linux-ci-work/

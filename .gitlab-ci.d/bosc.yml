@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - when: never
+
+stages: [check, build, test, report]
+variables:
+  GIT_DEPTH: "0"
+  LINUX_CI_JOBS: "8"
+  LINUX_CI_WORK: "$CI_PROJECT_DIR/.linux-ci-work"
+
+default:
+  tags: [x86_64, tcg, bosc-ci]
+  interruptible: true
+
+check:
+  stage: check
+  script:
+    - python3 -m unittest discover -s tests/ci/bosc -p test_ci.py -v
+    - python3 tests/ci/bosc/lint_ci.py
+    - python3 tests/ci/bosc/ci.py select --work-dir "$LINUX_CI_WORK"
+  artifacts:
+    when: always
+    paths: [.linux-ci-work/selection.json]
+
+build:
+  stage: build
+  timeout: 3h
+  needs: [check]
+  script:
+    - python3 tests/ci/bosc/ci.py build --work-dir "$LINUX_CI_WORK"
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - .linux-ci-work/selection.json
+      - .linux-ci-work/bundle/
+      - .linux-ci-work/*.json
+      - .linux-ci-work/*.log
+      - .linux-ci-work/firmware-logs/
+      - .linux-ci-work/selftest-logs/
+
+test:
+  stage: test
+  timeout: 12h
+  needs: [build]
+  script:
+    - python3 tests/ci/bosc/ci.py run --work-dir "$LINUX_CI_WORK"
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - .linux-ci-work/selection.json
+      - .linux-ci-work/results/*/*.log
+      - .linux-ci-work/results/*/*.json
+      - .linux-ci-work/results/*/*.sh
+      - .linux-ci-work/results/*/trigger.info
+      - .linux-ci-work/results/*/evidence/
+      - .linux-ci-work/asset-evidence/
+      - .linux-ci-work/reports/
+    reports:
+      junit: .linux-ci-work/reports/junit.xml
+
+report:
+  stage: report
+  when: always
+  needs:
+    - job: check
+    - job: test
+  script:
+    - python3 tests/ci/bosc/ci.py report --work-dir "$LINUX_CI_WORK"
+  artifacts:
+    when: always
+    paths: [.linux-ci-work/reports/]
+    reports:
+      junit: .linux-ci-work/reports/junit.xml
