@@ -12,7 +12,10 @@ guest.config 内核、KVM AIA hwaccel、generated-dtb=on，以及 vfio-pci。
 1. 宿主 `native-nvme` 检查 root-0 NVMe（serial `LINUXCI0`，BDF
    `0000:01:00.0`）、原生 IOMMU 和 DMA domain；1 MiB direct I/O 校验 SHA256，
    MSI-X 队列 IRQ 增长。BOSC 另检查 DT dma-ranges 和 inbound iATU。
-2. 只允许 CI NVMe 和它的 RC 在同一 IOMMU group，绑定 `vfio-pci`。
+2. 只允许 CI NVMe 和它的 RC 在同一 IOMMU group。绑定 `vfio-pci` 前检查宿主
+   DC 有效、S1 开启、G-stage 为 Bare、MSIPTP.MODE 为 Off；PPN 可以非零。
+   KMH 遍历 S1 页表验证在线 CPU 的 IMSIC S-file 恒等映射；BOSC 检查 DWC
+   MSI receiver 的有效目标和 enable/mask。然后绑定 `vfio-pci`。
    `allow_unsafe_interrupts` 必须为 N。设备的原生 IOMMU DID 为 0x100。
 3. 内层 QEMU 启动时暂停，由 QMP 取得唯一 vCPU TID，先绑定宿主 CPU0。
    guest NVMe 对独立偏移 4 MiB 做 1 MiB direct write/read，验证 SHA256 和 IRQ。
@@ -26,15 +29,23 @@ guest.config 内核、KVM AIA hwaccel、generated-dtb=on，以及 vfio-pci。
    此处覆盖物理 vCPU 迁移，不声称覆盖多 guest vCPU 间的 IRQ affinity 切换。
 6. guest 正常 poweroff，内层唯一 INNER_RESULT=0、QEMU exit=0。
    读取释放后的 DC，要求不再挂载 S2；恢复宿主 nvme 驱动后，用 direct I/O
-   校验两份 guest 数据，并在 8 MiB 偏移重新写读。DC 恢复 S1 DMA domain，
-   KMH 有效 MSI 表项恢复到宿主 S-files。BOSC DTS 使用 DWC 内置 MSI receiver，
-   检查 root-0 0x820/0x824 的目标和 0x828/0x82c 的 enable/mask，MSI 表项
-   必须恢复到该实际编程的 receiver 地址（启动时与恢复后地址相同），不能残留 VS-file。
+   校验两份 guest 数据，并在 8 MiB 偏移重新写读，要求 IRQ 增长。
+   DC 恢复 S1 DMA domain、G-stage Bare、MSIPTP.MODE Off；KMH 再次遍历
+   S1 页表验证宿主 S-file 映射。BOSC DTS 使用 DWC 内置 MSI receiver，
+   检查 root-0 0x820/0x824 的目标和 0x828/0x82c 的 enable/mask，receiver
+   目标必须与启动时相同。
 7. 外层 QEMU 的原始 `riscv_iommu_dma/msi/flt/cmd` trace 必须证明实际读写
    DMA 与采样 S2 PTE 一致、MSI 先后到达两个 VS-files；KMH 退出后还要求
-   trace 回到宿主 S-file。BOSC 宿主 MSI 由 RC 内置 receiver 截获，不经过
-   IOMMU MSI trace，以 receiver 配置、恢复后的 DC/MSI 表、direct I/O 和 IRQ
+   最后一次 guest VS-file MSI 之后出现经普通 S1 DMA 翻译写到宿主 S-file 的
+   trace。BOSC 宿主 MSI 由 RC 内置 receiver 截获，不经过
+   IOMMU MSI trace，以 receiver 配置、恢复后的 DC、direct I/O 和 IRQ
    增长验证。整个运行不能出现 IOMMU fault。缺项一律 FAIL，不进入 SKIP 白名单。
+
+规范要求 `IOHGATP.MODE=Bare` 时 `MSIPTP.MODE=Off`，否则该 DC 属于保留配置，
+参考模型报告 DDT entry misconfigured（259）。因此宿主阶段不要求 MSI 页表项
+非空，也不要求专用 `riscv_iommu_msi` trace；这些条件只用于本用例的 guest S2
+阶段。旧版验收中要求宿主 MSI 表恢复有效表项的条件已修正。下文的旧回归数据
+保持原样，不表示已经用修正后的检查器或 QEMU 重新验证。
 
 ## 运行及证据
 

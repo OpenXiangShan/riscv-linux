@@ -314,3 +314,9 @@ They validate native RISC-V IOMMU S2 DMA and MSI page-table remapping with
 vfio-pci, vCPU migration and driver restoration. See [VFIO-NVME-S2.md](VFIO-NVME-S2.md)
 for assertions, commands and run evidence. The earlier 28-case full regression
 in TEST-MATRIX.md predates these two additions.
+
+Before assignment and after release, the host must use S1 with G-stage Bare
+and MSIPTP Off, as required by the IOMMU specification. KMH host MSI delivery
+is checked through S1 page-table mappings, ordinary DMA-write trace and IRQ
+growth; BOSC uses its DWC MSI receiver. Flat MSI page-table entries and remap
+trace are required during guest S2 assignment, not during host operation.

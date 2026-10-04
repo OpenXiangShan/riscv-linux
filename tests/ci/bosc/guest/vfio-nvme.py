@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-from native_iommu import atomic_json, check_lifecycle, require, snapshot
+from native_iommu import atomic_json, check_host, check_lifecycle, require, snapshot
 
 SIZE = 1048576
 BDF = '0000:01:00.0'
@@ -145,6 +145,7 @@ def host(nonce, machine):
             'unsafe_interrupts': unsafe, 'iommu': iommu, 'group_members': members,
             'pre': snapshot(machine), 'phases': [], 'restored': False}
     atomic_json(saved / 'lifecycle.json', data)
+    check_host(data['pre'], machine)
     runtime = Path(tempfile.mkdtemp(prefix='linux-ci-vfio-', dir='/mnt'))
     process = client = None
     bound = False

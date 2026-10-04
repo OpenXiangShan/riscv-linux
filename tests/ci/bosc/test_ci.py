@@ -41,14 +41,16 @@ class NativeVfioEvidence(unittest.TestCase):
                 for page in pages:
                     trace.append(f'riscv_iommu_dma iommu0: translate 0001:00.0 #0 {d} '
                                  f'{page["gpa"]:#x} -> {page["hpa"]:#x}')
-        trace.append('riscv_iommu_msi iommu0: translate 0001:00.0 MSI 0x3b000000 -> 0x3b000000')
+        trace.append('riscv_iommu_dma iommu0: translate 0001:00.0 #0 WR 0x3b000000 -> 0x3b000000')
+        host = {'machine': 'kmh', 'did': 256,
+                'dc': {'tc': 1, 'iohgatp': 0, 'fsc': 8 << 60, 'msiptp': 0x10181e},
+                'msi': [], 'host_msi': [{'iova': 0x3b000000, 'hpa': 0x3b000000}]}
         return {'nonce': 'test', 'machine': 'kmh', 'bdf': '0000:01:00.0', 'serial': 'LINUXCI0',
                 'restored': True, 'unsafe_interrupts': 'N', 'phases': phases,
                 'post_io': {'bytes': 1048576, 'sha256': 'a', 'read_sha256': 'a',
                             'irq_before': 1, 'irq_after': 3},
                 'host_readback': ['a', 'a'], 'released': {'dc': {'tc': 0, 'iohgatp': 0}},
-                'post': {'dc': {'tc': 1, 'iohgatp': 0, 'fsc': 8 << 60},
-                         'msi': [{'hpa': 0x3b000000}]}}, '\n'.join(trace)
+                'pre': copy.deepcopy(host), 'post': host}, '\n'.join(trace)
 
     def test_native_s2_requires_remap_migration_and_release(self):
         data, trace = self.fixture()
@@ -69,7 +71,14 @@ class NativeVfioEvidence(unittest.TestCase):
             lambda d: d.update(host_readback=['bad', 'a']),
             lambda d: d['post_io'].update(irq_after=1),
             lambda d: d['released']['dc'].update(tc=1, iohgatp=8 << 60),
-            lambda d: d['post']['msi'][0].update(hpa=0x3b001000),
+            lambda d: d['pre']['dc'].update(msiptp=(1 << 60) | 0x10181e),
+            lambda d: d['post']['dc'].update(msiptp=(1 << 60) | 0x10181e),
+            lambda d: d['released']['dc'].update(tc=1, msiptp=1 << 60),
+            lambda d: d['post']['host_msi'][0].update(hpa=0x3b001000),
+            lambda d: d['post'].update(host_msi=[]),
+            lambda d: d['pre']['dc'].update(iohgatp=8 << 60),
+            lambda d: d['post']['dc'].update(fsc=0),
+            lambda d: d['phases'][0]['snapshot']['dc'].update(msiptp=0),
             lambda d: d['phases'].pop(),
         ]
         for mutate in mutations:
@@ -81,7 +90,10 @@ class NativeVfioEvidence(unittest.TestCase):
                        trace + '\nriscv_iommu_flt fault',
                        trace.replace('0001:00.0', '0002:00.0'),
                        trace.replace('0x90000000 ->', '0x80000000 ->'),
-                       '\n'.join(trace.splitlines()[:-1])):
+                       '\n'.join(trace.splitlines()[:-1]),
+                       # A host MSI before assignment cannot prove restoration.
+                       '\n'.join([trace.splitlines()[-1]] + trace.splitlines()[:-1]),
+                       trace.replace('#0 WR 0x3b000000', 'MSI 0x3b000000')):
             with self.subTest(trace=broken), self.assertRaises(ValueError):
                 check_trace(broken, data, targets)
 
@@ -96,15 +108,29 @@ class NativeVfioEvidence(unittest.TestCase):
             translate(table.__getitem__, (8 << 60) | (root >> 12), 0x80001234)
         self.assertIn('native-iommu', impact(['arch/riscv/kvm/aia_imsic.c']))
 
+    def test_host_s1_walk(self):
+        # S1 roots need only 4-KiB alignment; IMSIC pages must be writable.
+        root, l1, l0 = 0x90001000, 0x90002000, 0x90003000
+        address = 0x3b018000
+        table = {root: (l1 >> 2) | 1,
+                 l1 + ((address >> 21) & 511) * 8: (l0 >> 2) | 1,
+                 l0 + ((address >> 12) & 511) * 8: (address >> 2) | 0xc7}
+        atp = (8 << 60) | (root >> 12)
+        self.assertEqual(translate(table.__getitem__, atp, address, stage2=False), address)
+        table[l0 + ((address >> 12) & 511) * 8] &= ~4
+        with self.assertRaisesRegex(ValueError, 'permission'):
+            translate(table.__getitem__, atp, address, stage2=False)
+
     def test_bosc_dwc_receiver_restoration(self):
         data, trace = self.fixture()
         data['machine'] = 'bosc'
         receiver = {'target': 0x82400000, 'enable': 0xffffffff, 'mask': 0xfffffff8}
         host_dc = {'mask': 0x30000007f, 'pattern': 0x1d000}
-        data['pre'] = {'dc': host_dc, 'dwc_msi': receiver}
-        data['post']['dc'].update(host_dc)
-        data['post']['dwc_msi'] = receiver.copy()
-        data['post']['msi'] = [{'hpa': receiver['target']}]
+        for name in ('pre', 'post'):
+            data[name]['machine'] = 'bosc'
+            data[name]['dc'].update(host_dc)
+            data[name]['dwc_msi'] = receiver.copy()
+            data[name]['host_msi'] = []
         for cpu, phase in enumerate(data['phases']):
             phase['snapshot']['machine'] = 'bosc'
             phase['snapshot']['msi'][0]['hpa'] = 0x1d001000 + cpu * 0x8000
@@ -114,7 +140,7 @@ class NativeVfioEvidence(unittest.TestCase):
         self.assertEqual(check_trace(trace, data, targets)['iommu_faults'], 0)
         for target in (0x1d001000, 0x82401000):
             bad = copy.deepcopy(data)
-            bad['post']['msi'][0]['hpa'] = target
+            bad['post']['dwc_msi']['target'] = target
             with self.assertRaises(ValueError):
                 check_lifecycle(bad, 'bosc', 'test')
         data['post']['dwc_msi']['enable'] = 0
