@@ -89,6 +89,14 @@ adding these files. Configure a trusted x86-64 Shell Runner with tags x86_64,
 tcg and bosc-ci and provision CROSS_COMPILE and the read-only download/SSH
 credentials through the execution environment.
 
+One build job supplies the verified bundle to eight functional test jobs:
+boot, mm, crypto, riscv, kvm, genirq, virtio-iommu and native-iommu. Each job
+runs only selected cases in its group, writes its own JUnit report and fails
+when one of those cases fails. A group with no selected cases reports
+NOT_SELECTED without starting QEMU. The final report job collects every group
+result and fails if any selected result is missing or failed. Cases within a
+group run serially; the Runner's concurrency controls cross-group parallelism.
+
 MR pipelines always run the original four boots for code changes and add
 short affected functional groups. Unknown/common/config/CI changes select all
 MR groups. Renames include both paths. Only recognized documentation-only

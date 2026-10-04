@@ -3,15 +3,17 @@ import xml.etree.ElementTree as ET
 from common import catalog, read_json, write_json
 
 
-def report(work):
+def report(work, group=None):
     selection = read_json(work / 'selection.json')
     rows = []
     for case in catalog():
+        if group and case['group'] != group:
+            continue
         row = {'case': case['id'], 'status': 'NOT_SELECTED'}
         if case['id'] in selection['selected']:
             path = work / 'results' / case['id'] / 'result.json'
             row = read_json(path) if path.exists() else {'case': case['id'], 'status': 'FAIL', 'message': 'missing selected result'}
-            if row.get('run_id') != selection['run_id']:
+            if path.exists() and row.get('run_id') != selection['run_id']:
                 row.update(status='FAIL', message='missing/stale result run ID')
             if row.get('status') not in ('PASS', 'PASS_WITH_SKIPS', 'FAIL'):
                 row.update(status='FAIL', message='invalid selected result status')
@@ -20,10 +22,10 @@ def report(work):
                     any(t.get('status') not in ('PASS', 'PASS_WITH_SKIPS', 'SKIP') for t in row.get('tests', []))):
                 row.update(status='FAIL', message='missing/invalid selected child result')
         rows.append(row)
-    dest = work / 'reports'
+    dest = work / 'reports' / group if group else work / 'reports'
     write_json(dest / 'results.json', rows)
     summary = ['| Case | Status | Detail |', '| --- | --- | --- |']
-    suite = ET.Element('testsuite', name='riscv-linux-bosc', tests=str(len(rows)),
+    suite = ET.Element('testsuite', name='riscv-linux-bosc' + (f'-{group}' if group else ''), tests=str(len(rows)),
                        failures=str(sum(r['status'] == 'FAIL' for r in rows)))
     for row in rows:
         summary.append('| {case} | {status} | {message} |'.format(message=row.get('message', '').replace('|', '/'), **{k: row[k] for k in ('case', 'status')}))

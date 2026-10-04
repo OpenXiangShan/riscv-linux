@@ -7,13 +7,14 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from checks import results, boot_handoff
 from common import run_logged, write_json
 from selection import impact, changed_paths
-from pipeline import verify
+from pipeline import execute, verify
 from report import report
 from ltp import pcrypt_compat
 from guest.native_iommu import check_lifecycle, check_trace, translate
@@ -356,6 +357,57 @@ class Artifacts(unittest.TestCase):
             write_json(work / 'results/unit/result.json', {'run_id': 'old', 'case': 'unit', 'status': 'PASS'})
             with patch('report.catalog', return_value=[{'id': 'unit'}]):
                 self.assertEqual(report(work), 1)
+
+    def test_group_report_only_checks_its_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            write_json(work / 'selection.json', {'run_id': 'new', 'selected': ['boot', 'mm']})
+            write_json(work / 'results/mm/result.json', {
+                'run_id': 'new', 'case': 'mm', 'status': 'PASS',
+                'tests': [{'id': 'check', 'status': 'PASS'}]})
+            cases = [{'id': 'boot', 'group': 'boot', 'tests': ['check']},
+                     {'id': 'mm', 'group': 'mm', 'tests': ['check']}]
+            with patch('report.catalog', return_value=cases):
+                self.assertEqual(report(work, 'mm'), 0)
+                self.assertEqual(report(work, 'boot'), 1)
+                self.assertEqual(report(work), 1)
+            self.assertNotIn('boot', (work / 'reports/mm/junit.xml').read_text())
+            self.assertIn('missing selected result', (work / 'reports/boot/junit.xml').read_text())
+
+    def test_unselected_group_does_not_require_bundle_or_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            write_json(work / 'selection.json', {'run_id': 'new', 'selected': ['boot']})
+            args = SimpleNamespace(command='run', bundle_dir=None, group='mm',
+                                   base=None, full=False, case=None)
+            cases = [{'id': 'boot', 'group': 'boot', 'tests': ['check']},
+                     {'id': 'mm', 'group': 'mm', 'tests': ['check']}]
+            with patch('pipeline.selected', return_value=cases[:1]), \
+                 patch('report.catalog', return_value=cases), \
+                 patch('pipeline.verify') as verify_bundle, \
+                 patch('pipeline.prepare') as prepare_assets:
+                self.assertEqual(execute(args, work), 0)
+            verify_bundle.assert_not_called()
+            prepare_assets.assert_not_called()
+            self.assertIn('NOT_SELECTED', (work / 'reports/mm/junit.xml').read_text())
+
+    def test_group_job_fails_for_missing_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            write_json(work / 'selection.json', {'run_id': 'new', 'selected': ['boot', 'mm']})
+            args = SimpleNamespace(command='run', bundle_dir=None, group='mm',
+                                   base=None, full=False, case=None,
+                                   assets_dir=None, cache_dir=None)
+            cases = [{'id': 'boot', 'group': 'boot', 'tests': ['check']},
+                     {'id': 'mm', 'group': 'mm', 'tests': ['check']}]
+            with patch('pipeline.selected', return_value=cases), \
+                 patch('report.catalog', return_value=cases), \
+                 patch('pipeline.verify'), \
+                 patch('pipeline.prepare', return_value={'rootfs': '/tmp/rootfs'}) as prepare_assets, \
+                 patch('runner.run') as run_cases:
+                self.assertEqual(execute(args, work), 1)
+            self.assertEqual(prepare_assets.call_args.args[1], cases[1:])
+            self.assertEqual(run_cases.call_args.args[1], cases[1:])
 
     def test_timeout_kills_child_group(self):
         with tempfile.TemporaryDirectory() as tmp:

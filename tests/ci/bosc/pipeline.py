@@ -56,6 +56,7 @@ def execute(args, work):
     if args.command == 'all' or (args.command == 'run' and not (work / 'selection.json').exists()):
         select(work, args.base, args.full, args.case)
     cases = selected(work)
+    run_cases = [c for c in cases if not args.group or c['group'] == args.group]
     if args.command in ('all', 'build') and cases:
         doctor(work, args.cross_compile)
         kernel(work, args.cross_compile, args.jobs)
@@ -75,12 +76,11 @@ def execute(args, work):
             from ltp import extract
             extract(Path(paths['ltp']), work / 'bundle/tests/ltp')
         seal(work)
-    if args.command in ('all', 'run') and cases:
+    if args.command in ('all', 'run') and run_cases:
         verify(work)
-        paths = prepare(work, cases, assets_dir=args.assets_dir, cache_dir=args.cache_dir)
+        paths = prepare(work, run_cases, assets_dir=args.assets_dir, cache_dir=args.cache_dir)
         from runner import run
-        run(work, cases, Path(paths['rootfs']), args.group)
+        run(work, run_cases, Path(paths['rootfs']))
     if args.command in ('all', 'report', 'run'):
-        if args.command != 'run' or not args.group:
-            return report(work)
+        return report(work, args.group)
     return 0

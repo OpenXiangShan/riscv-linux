@@ -45,37 +45,87 @@ build:
       - .linux-ci-work/firmware-logs/
       - .linux-ci-work/selftest-logs/
 
-test:
+.test:
   stage: test
   timeout: 12h
   needs: [build]
   script:
-    - python3 tests/ci/bosc/ci.py run --work-dir "$LINUX_CI_WORK"
+    - python3 tests/ci/bosc/ci.py run --work-dir "$LINUX_CI_WORK" --group "$LINUX_CI_GROUP"
   artifacts:
     when: always
     expire_in: 14 days
     paths:
-      - .linux-ci-work/selection.json
       - .linux-ci-work/results/*/*.log
       - .linux-ci-work/results/*/*.json
       - .linux-ci-work/results/*/*.sh
       - .linux-ci-work/results/*/trigger.info
       - .linux-ci-work/results/*/evidence/
       - .linux-ci-work/asset-evidence/
-      - .linux-ci-work/reports/
+      - .linux-ci-work/reports/*/
     reports:
-      junit: .linux-ci-work/reports/junit.xml
+      junit: .linux-ci-work/reports/*/junit.xml
+
+test:boot:
+  extends: .test
+  variables:
+    LINUX_CI_GROUP: boot
+
+test:mm:
+  extends: .test
+  variables:
+    LINUX_CI_GROUP: mm
+
+test:crypto:
+  extends: .test
+  variables:
+    LINUX_CI_GROUP: crypto
+
+test:riscv:
+  extends: .test
+  variables:
+    LINUX_CI_GROUP: riscv
+
+test:kvm:
+  extends: .test
+  variables:
+    LINUX_CI_GROUP: kvm
+
+test:genirq:
+  extends: .test
+  variables:
+    LINUX_CI_GROUP: genirq
+
+test:virtio-iommu:
+  extends: .test
+  variables:
+    LINUX_CI_GROUP: virtio-iommu
+
+test:native-iommu:
+  extends: .test
+  variables:
+    LINUX_CI_GROUP: native-iommu
 
 report:
   stage: report
   when: always
-  needs:
-    - job: check
-    - job: test
+  dependencies:
+    - check
+    - build
+    - "test:boot"
+    - "test:mm"
+    - "test:crypto"
+    - "test:riscv"
+    - "test:kvm"
+    - "test:genirq"
+    - "test:virtio-iommu"
+    - "test:native-iommu"
   script:
     - python3 tests/ci/bosc/ci.py report --work-dir "$LINUX_CI_WORK"
   artifacts:
     when: always
-    paths: [.linux-ci-work/reports/]
+    paths:
+      - .linux-ci-work/reports/results.json
+      - .linux-ci-work/reports/summary.md
+      - .linux-ci-work/reports/junit.xml
     reports:
       junit: .linux-ci-work/reports/junit.xml

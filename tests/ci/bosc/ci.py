@@ -6,7 +6,7 @@ from pathlib import Path
 import signal
 import sys
 import tempfile
-from common import read_json, write_json
+from common import catalog, read_json, write_json
 
 
 def main():
@@ -19,7 +19,7 @@ def main():
     p.add_argument('--assets-dir', type=Path)
     p.add_argument('--dependencies-dir', type=Path)
     p.add_argument('--case', action='append')
-    p.add_argument('--group')
+    p.add_argument('--group', choices=sorted({c['group'] for c in catalog()}))
     p.add_argument('--bundle-dir', type=Path, help='Verified bundle from an earlier build; run command only')
     p.add_argument('--base')
     p.add_argument('--full', action='store_true')
@@ -30,6 +30,8 @@ def main():
         p.error('--jobs must be positive')
     if args.rebuild_kernel and args.command != 'kernel':
         p.error('--rebuild-kernel is only valid with kernel')
+    if args.group and args.command not in ('run', 'report'):
+        p.error('--group is only valid with run or report')
     work = args.work_dir.resolve() if args.work_dir else Path(tempfile.mkdtemp(prefix='linux-ci-'))
     work.mkdir(parents=True, exist_ok=True)
     print('WORK ' + str(work), flush=True)
