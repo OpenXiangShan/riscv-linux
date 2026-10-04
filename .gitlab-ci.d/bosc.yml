@@ -13,6 +13,9 @@ variables:
   GIT_DEPTH: "0"
   LINUX_CI_JOBS: "8"
   LINUX_CI_WORK: "$CI_PROJECT_DIR/.linux-ci-work"
+  LINUX_CI_ONLY:
+    value: ""
+    description: "Optional test group or case ID, e.g. boot or kmh-boot-1"
 
 default:
   tags: [x86_64, tcg, bosc-ci]

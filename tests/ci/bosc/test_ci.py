@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from checks import results, boot_handoff
 from common import run_logged, write_json
-from selection import impact, changed_paths
+from selection import impact, changed_paths, select
 from pipeline import execute, verify
 from report import report
 from ltp import pcrypt_compat
@@ -294,6 +294,53 @@ class TraceEvidence(unittest.TestCase):
 
 
 class Selection(unittest.TestCase):
+    def test_empty_only_keeps_mr_impact_selection(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {'CI': 'true', 'LINUX_CI_ONLY': ''}, clear=True), \
+             patch('selection.changed_paths', return_value=['mm/memory.c']):
+            data = select(Path(tmp), base='base')
+        self.assertEqual(data['reason'], 'whole change range')
+        self.assertIn('kmh-boot-1', data['selected'])
+        self.assertIn('kmh-mm-short', data['selected'])
+        self.assertNotIn('kmh-crypto', data['selected'])
+
+    def test_only_group_overrides_full_and_impact(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {'CI': 'true', 'CI_DEFAULT_BRANCH': 'devel',
+                                     'CI_COMMIT_BRANCH': 'feature', 'LINUX_CI_ONLY': 'boot'}, clear=True), \
+             patch('selection.changed_paths') as changed:
+            data = select(Path(tmp), base='base')
+        self.assertEqual(data['selected'], ['kmh-boot-1', 'kmh-boot-16',
+                                             'bosc-boot-1', 'bosc-boot-16'])
+        self.assertEqual(data['reason'], 'LINUX_CI_ONLY group boot')
+        changed.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {'CI': 'true', 'CI_DEFAULT_BRANCH': 'devel',
+                                     'CI_COMMIT_BRANCH': 'devel', 'LINUX_CI_ONLY': 'boot'}, clear=True):
+            data = select(Path(tmp))
+        self.assertEqual(len(data['selected']), 7)
+        self.assertTrue(all(case.startswith(('kmh-boot-', 'bosc-boot-'))
+                            for case in data['selected']))
+
+    def test_only_case_can_select_full_tier(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {'CI': 'true', 'LINUX_CI_ONLY': 'kmh-kvm-linux-nested'}, clear=True):
+            data = select(Path(tmp))
+        self.assertEqual(data['selected'], ['kmh-kvm-linux-nested'])
+
+    def test_only_rejects_unknown_and_case_conflict(self):
+        for only in ('unknown', 'boot '):
+            with self.subTest(only=only), tempfile.TemporaryDirectory() as tmp, \
+                 patch.dict(os.environ, {'CI': 'true', 'LINUX_CI_ONLY': only}, clear=True):
+                with self.assertRaisesRegex(ValueError, 'unknown LINUX_CI_ONLY'):
+                    select(Path(tmp))
+                self.assertFalse((Path(tmp) / 'selection.json').exists())
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {'CI': 'true', 'LINUX_CI_ONLY': 'boot'}, clear=True):
+            with self.assertRaisesRegex(ValueError, 'cannot be combined'):
+                select(Path(tmp), requested=['kmh-boot-1'])
+
     def test_union(self):
         self.assertEqual(impact(['mm/memory.c', 'drivers/nvme/host/pci.c']), {'boot', 'mm', 'native-iommu'})
 

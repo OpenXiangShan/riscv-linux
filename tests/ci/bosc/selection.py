@@ -46,6 +46,20 @@ def impact(paths):
 def select(work, base=None, full=False, requested=None):
     if (work / 'selection.json').exists():
         raise ValueError('selection already exists; use a new work directory')
+    all_cases = catalog()
+    only = os.environ.get('LINUX_CI_ONLY')
+    only_group = None
+    if only:
+        if requested:
+            raise ValueError('LINUX_CI_ONLY cannot be combined with --case')
+        if only in {case['id'] for case in all_cases}:
+            requested = [only]
+            only_reason = 'case ' + only
+        elif only in {case['group'] for case in all_cases}:
+            only_group = only
+            only_reason = 'group ' + only
+        else:
+            raise ValueError('unknown LINUX_CI_ONLY group or case ID: ' + only)
     source = os.environ.get('CI_PIPELINE_SOURCE', '')
     base = base or os.environ.get('CI_MERGE_REQUEST_DIFF_BASE_SHA')
     full = full or os.environ.get('LINUX_CI_FULL') == '1' or source == 'schedule' or bool(os.environ.get('CI_COMMIT_TAG'))
@@ -54,18 +68,20 @@ def select(work, base=None, full=False, requested=None):
     paths = []
     groups = None
     reason = 'full' if full else 'all MR tests'
-    if base:
+    if base and not only:
         try:
             paths = changed_paths(base, os.environ.get('CI_COMMIT_SHA', 'HEAD'))
             groups = impact(paths)
             reason = 'whole change range' if groups is not None else 'common/unknown changes'
         except Exception:
             reason = 'diff unavailable; conservative selection'
-    all_cases = catalog()
     if requested and set(requested) - {c['id'] for c in all_cases}:
         raise ValueError('unknown case ID')
+    if only:
+        reason = 'LINUX_CI_ONLY ' + only_reason
     selected = [c['id'] for c in all_cases if (c['id'] in requested if requested else
-                (full or c['tier'] == 'mr') and (groups is None or c['group'] in groups))]
+                (full or c['tier'] == 'mr') and (groups is None or c['group'] in groups)
+                and (only_group is None or c['group'] == only_group))]
     data = {'run_id': uuid.uuid4().hex, 'harness_sha256': config_hash(), 'selected': selected,
             'reason': reason, 'paths': paths, 'full': full}
     write_json(work / 'selection.json', data)

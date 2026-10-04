@@ -104,6 +104,15 @@ changes omit runtime work. Default branch, schedule, tag or LINUX_CI_FULL=1
 includes full cases. Manual web pipelines on other branches default to MR
 coverage. NOT_SELECTED is separate from PASS.
 
+For a one-off pipeline, set LINUX_CI_ONLY in GitLab Run pipeline to a group
+name (for example boot, which runs four MR or seven full boot cases) or an
+exact case ID (for example kmh-boot-1). A group ignores MR impact but keeps
+the pipeline's MR/full tier; an exact case can also target a full-tier case.
+An unknown value fails the check job. Other test jobs still report
+NOT_SELECTED without starting QEMU; check, build and
+report still run. Leave the variable empty for normal coverage. Retrying one
+existing test job instead reuses that pipeline's build artifact.
+
 Build logs and the relocatable bundle are retained for 14 days; test artifacts
 contain complete raw UART/QEMU logs, commands, input hashes, JSON/Markdown and
 JUnit. Workload/rootfs disk images are not sent to GitLab as artifacts. Set
