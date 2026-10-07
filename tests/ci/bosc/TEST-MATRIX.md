@@ -1,6 +1,6 @@
 # BOSC Linux CI 全量测试目录与回归记录
 
-当前清单已扩展为 **30 个 case、48 种子测试、115 个计划子测试执行项**。
+当前清单已扩展为 **32 个 case、121 个计划子测试执行项**。
 新增 `kmh-vfio-nvme-s2`、`bosc-vfio-nvme-s2` 的覆盖点、正式 PASS 结果、
 原生 IOMMU MSI 更新修复及完整启动命令见 [VFIO-NVME-S2.md](VFIO-NVME-S2.md)。
 新增两项及 8 个相关用例的最终结果均为 PASS，分别保留运行 ID。
@@ -10,6 +10,19 @@
 以及本轮实际启动参数和结果。测试点以 `guest/test.sh`、`guest/inner-test.sh`、
 `checks.py`、各 selftest 及对应 helper 的实现为准。
 **case 数不等于 selftest 内部断言数。**
+
+## KMH 多段式 autotest
+
+| Case | Trigger | Machine/DTB | PASS 条件 |
+| --- | --- | --- | --- |
+| `kmh-autotest-host` | `trigger.info.linux_spec2006_gcc_expr` | `xiangshan-kunminghu`、`kmh-v2-2core.dts`、`generated-dtb=off,autotest-dtb=off` | 启动和 THP 检查通过；release task runner 返回 0；每个 host CPU 实例都有 `gcc_expr` 起止及 SPEC2006 完成标记；无 fatal 或失败标记。 |
+| `kmh-autotest-guest` | `trigger.info.linux_guest_spec2006_gcc_expr` | 同一外层 KMH DTB 和参数，trigger 启动 inner KVM guest | 外层检查通过；guest task runner 返回 0；inner guest 有 `gcc_expr` 起止及 SPEC2006 完成标记；记录当前 CI 构建的 inner QEMU 命令；无 fatal 或失败标记。 |
+
+workload 使用 `images.lock.json` 中锁定的
+`st-release-v0.9.99/testimages/testdata-spec2006-scalar.ext4`，两个 SPEC2006
+trigger 也分别锁定了远端路径、大小和 SHA256。`gcc_expr` 在当前 outer
+TCG/inner-KVM 环境的实测耗时约 3 分钟（host）和 6 分钟（guest），满足
+十几分钟的单项 CI 预算。
 
 ## 构建和设备树契约
 

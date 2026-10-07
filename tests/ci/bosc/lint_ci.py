@@ -35,6 +35,8 @@ def lint():
         subprocess.run(['bash', '-n', str(path)], check=True)
     assert 'generated-dtb=off' in (HERE / 'runner.py').read_text()
     assert not re.search(r'generated-dtb=(?:on|true)', (HERE / 'runner.py').read_text())
+    assert 'autotest-dtb=off' in (HERE / 'runner.py').read_text()
+    assert not re.search(r'autotest-dtb=(?:on|true)', (HERE / 'runner.py').read_text())
     inner = (HERE / 'guest/inner-run.sh').read_text()
     assert 'generated-dtb=on' in inner
     assert not re.search(r'(^|\s)-dtb\s', inner)

@@ -66,6 +66,61 @@
       ]
     },
     {
+      "id": "kmh-autotest-host",
+      "dt": "kmh-v2-2core",
+      "cpus": 2,
+      "tests": [
+        "boot",
+        "thp-default",
+        "autotest-host"
+      ],
+      "group": "autotest",
+      "tier": "full",
+      "machine": "kmh",
+      "timeout": 1200,
+      "child_timeout": 900,
+      "assets": [
+        "rootfs",
+        "autotest-spec2006",
+        "autotest-host-trigger"
+      ],
+      "autotest": {
+        "mode": "host",
+        "trigger": "autotest-host-trigger",
+        "workload": "autotest-spec2006",
+        "package": "spec2006_scalar_cpu",
+        "benchmark": "spec2006"
+      }
+    },
+    {
+      "id": "kmh-autotest-guest",
+      "dt": "kmh-v2-2core",
+      "cpus": 2,
+      "tests": [
+        "boot",
+        "thp-default",
+        "autotest-guest"
+      ],
+      "group": "autotest",
+      "tier": "full",
+      "machine": "kmh",
+      "timeout": 1800,
+      "child_timeout": 1200,
+      "inner": "autotest",
+      "assets": [
+        "rootfs",
+        "autotest-spec2006",
+        "autotest-guest-trigger"
+      ],
+      "autotest": {
+        "mode": "guest",
+        "trigger": "autotest-guest-trigger",
+        "workload": "autotest-spec2006",
+        "package": "spec2006_scalar_cpu",
+        "benchmark": "spec2006"
+      }
+    },
+    {
       "id": "kmh-boot-8",
       "dt": "kmh-v2-8core",
       "cpus": 8,

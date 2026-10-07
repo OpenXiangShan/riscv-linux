@@ -108,6 +108,11 @@ test:native-iommu:
   variables:
     LINUX_CI_GROUP: native-iommu
 
+test:autotest:
+  extends: .test
+  variables:
+    LINUX_CI_GROUP: autotest
+
 report:
   stage: report
   when: always
@@ -122,6 +127,7 @@ report:
     - "test:genirq"
     - "test:virtio-iommu"
     - "test:native-iommu"
+    - "test:autotest"
   script:
     - python3 tests/ci/bosc/ci.py report --work-dir "$LINUX_CI_WORK"
   artifacts:

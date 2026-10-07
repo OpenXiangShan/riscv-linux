@@ -12,6 +12,24 @@
       "jf_path": "xs-sw-rpm/openEuler-24.03-LTS-SP3/noarch/ltp-20260529_g3a64d78-2.noarch.rpm",
       "size": 53197161,
       "sha256": "f927cc7ee83b41977b8b436f74ccf6fc635474723b5d0364861f0592f6bab20a"
+    },
+    "autotest-spec2006": {
+      "path": "st-release-v0.9.99/testimages/testdata-spec2006-scalar.ext4",
+      "jf_path": "xs-sw/st-release/v0.9.99/testimages/testdata-spec2006-scalar.ext4",
+      "size": 1356234752,
+      "sha256": "163bffc6058559946f4633f217956df118e672cd3840133e7cf1619f3cb39c67"
+    },
+    "autotest-host-trigger": {
+      "path": "st-release-v0.9.99/trigger.info/trigger.info.linux_spec2006_gcc_expr",
+      "jf_path": "xs-sw/st-release/v0.9.99/trigger.info/trigger.info.linux_spec2006_gcc_expr",
+      "size": 533,
+      "sha256": "f639380d0c4818db8af0474c808fa4051981d94cbb979bb2ff249b18a1f9560a"
+    },
+    "autotest-guest-trigger": {
+      "path": "st-release-v0.9.99/trigger.info/trigger.info.linux_guest_spec2006_gcc_expr",
+      "jf_path": "xs-sw/st-release/v0.9.99/trigger.info/trigger.info.linux_guest_spec2006_gcc_expr",
+      "size": 1448,
+      "sha256": "21671a6509ee3b12c085e2d1b83c28b351435428b6bc444c0b70d31105b492c5"
     }
   }
 }

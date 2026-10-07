@@ -80,7 +80,7 @@ def execute(args, work):
         verify(work)
         paths = prepare(work, run_cases, assets_dir=args.assets_dir, cache_dir=args.cache_dir)
         from runner import run
-        run(work, run_cases, Path(paths['rootfs']))
+        run(work, run_cases, Path(paths['rootfs']), assets=paths)
     if args.command in ('all', 'report', 'run'):
         return report(work, args.group)
     return 0

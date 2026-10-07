@@ -27,6 +27,16 @@ BOSC Linux coverage currently uses soc-mode=single, boot-source=ddr.
 完整测试清单、逐项 PASS/SKIP 条件、2026-10-03 收敛后的全量结果和实际 QEMU 命令，
 见 [TEST-MATRIX.md](TEST-MATRIX.md)。
 
+Full coverage also has a KMH-only `autotest` job. `kmh-autotest-host` runs the
+locked `trigger.info.linux_spec2006_gcc_expr` host workload and
+`kmh-autotest-guest` runs the matching `trigger.info.linux_guest_spec2006_gcc_expr`
+inner-KVM workload. Both use the repository `kmh-v2-2core.dts` with
+`generated-dtb=off,autotest-dtb=off`; no `kmh-bosc-soc` machine is used. The
+guest trigger is copied unchanged from the locked release asset, including its
+`-smp "$(nproc)"` and `-c m8` settings. The job passes only when boot,
+task-runner completion, SPEC2006 `gcc_expr` completion markers, and the guest
+inner-QEMU command evidence are present.
+
 ## Local use
 
 Requires a Linux x86-64 build host, Python 3.10+, a RISC-V GNU Linux cross
@@ -89,8 +99,8 @@ adding these files. Configure a trusted x86-64 Shell Runner with tags x86_64,
 tcg and bosc-ci and provision CROSS_COMPILE and the read-only download/SSH
 credentials through the execution environment.
 
-One build job supplies the verified bundle to eight functional test jobs:
-boot, mm, crypto, riscv, kvm, genirq, virtio-iommu and native-iommu. Each job
+One build job supplies the verified bundle to nine functional test jobs:
+boot, mm, crypto, riscv, kvm, genirq, virtio-iommu, native-iommu and autotest. Each job
 runs only selected cases in its group, writes its own JUnit report and fails
 when one of those cases fails. A group with no selected cases reports
 NOT_SELECTED without starting QEMU. The final report job collects every group
@@ -171,7 +181,9 @@ shutdown and included in GitLab artifacts. Outer raw UART remains complete.
 
 ## Inner Linux coverage
 
-All inner machines use generated-dtb=on. Direct S-mode boots the current
+Existing CI inner machines use generated-dtb=on. The KMH autotest exception
+uses the trigger's existing `virt` command and does not add generated/autotest
+DT options. Direct S-mode boots the current
 guest.config Image; M-mode boots a newly built OpenSBI fw_jump that consumes
 the QEMU-generated DTB passed in a1, with the Image at 0x80400000. Nested L1 boots the host Image
 with H explicitly enabled and launches an L2 guest Image. The VM checks current

@@ -19,7 +19,10 @@ from checks import FATAL, ProtocolError, clean, protocol_text, results, boot_han
 from live_log import JobConsole, LogFollower
 
 
-def workload(work, directory, case, rootfs):
+def workload(work, directory, case, rootfs, assets=None):
+    if case.get('autotest'):
+        from autotest import workload as autotest_workload
+        return autotest_workload(work, directory, case, assets)
     nonce = uuid.uuid4().hex
     stage = directory / 'stage'
     shutil.copytree(HERE / 'guest', stage,
@@ -69,6 +72,8 @@ def command(work, directory, case, rootfs):
     bosc = case['machine'] == 'bosc'
     machine = 'kmh-bosc-soc,soc-mode=single,boot-source=ddr,core-mask=' + ('0x1' if case['cpus'] == 1 else '0xffff') if bosc else 'xiangshan-kunminghu'
     machine += ',generated-dtb=off'
+    if case.get('autotest'):
+        machine += ',autotest-dtb=off'
     disks = []
     if case.get('devices'):
         machine += ',my-virtio-devices=' + case['devices'].replace(',', ',,')
@@ -132,8 +137,8 @@ def qmp_command(sock, stream, name, arguments=None):
             return reply['return']
 
 
-def run_case(work, directory, case, rootfs, console):
-    nonce = workload(work, directory, case, rootfs)
+def run_case(work, directory, case, rootfs, console, assets=None):
+    nonce = workload(work, directory, case, rootfs, assets)
     args = command(work, directory, case, rootfs)
     replay = args + ['-display', 'none', '-monitor', 'none', '-serial', 'stdio']
     (directory / 'run.sh').write_text('#!/bin/sh\nexec ' + shlex.join(replay) + '\n')
@@ -189,7 +194,7 @@ def run_case(work, directory, case, rootfs, console):
                         if 'QMP' not in json.loads(stream.readline()):
                             raise ValueError('missing QMP greeting')
                         qmp_command(qmp, stream, 'qmp_capabilities')
-                        if case.get('inner') or 'virtio-iommu-s1' in case['tests']:
+                        if case.get('inner') or case.get('autotest') or 'virtio-iommu-s1' in case['tests']:
                             # Loader-backed PMEM is RAM: guest writes do not update
                             # the input ext4 file. Save the synced RAM filesystem.
                             qmp_command(qmp, stream, 'stop')
@@ -208,7 +213,7 @@ def run_case(work, directory, case, rootfs, console):
                 if case.get('disk'):
                     run_logged(['e2fsck', '-fn', directory / 'blk.ext4'],
                                directory / 'blk-final-e2fsck.log', timeout=60)
-                if case.get('inner') or 'virtio-iommu-s1' in case['tests']:
+                if case.get('inner') or case.get('autotest') or 'virtio-iommu-s1' in case['tests']:
                     run_logged(['debugfs', '-R', f'rdump /evidence {directory}', directory / 'workload-final.ext4'],
                                directory / 'evidence-extract.log', timeout=60)
                     files = {str(p.relative_to(directory)): sha256(p)
@@ -218,6 +223,10 @@ def run_case(work, directory, case, rootfs, console):
                     write_json(directory / 'guest-evidence.json', files)
                 boot_handoff(text)
                 tests = results(text, nonce, case)
+                if case.get('autotest'):
+                    from autotest import check_evidence
+                    write_json(directory / 'autotest-check.json',
+                               check_evidence(directory, case, nonce))
                 if case.get('inner') == 'vfio-nvme-s2':
                     from guest.native_iommu import check_run
                     write_json(directory / 'native-iommu-check.json',
@@ -232,7 +241,7 @@ def run_case(work, directory, case, rootfs, console):
                                                         'running': process.poll() is None})
 
 
-def run(work, cases, rootfs, group=None):
+def run(work, cases, rootfs, group=None, assets=None):
     console = JobConsole.from_environment()
     selection = read_json(work / 'selection.json')
     run_id = selection['run_id']
@@ -246,7 +255,7 @@ def run(work, cases, rootfs, group=None):
         console.line(case['id'], 'status', 'RUN', 'meta')
         result = {'case': case['id'], 'run_id': run_id}
         try:
-            result.update(run_case(work, directory, case, rootfs, console))
+            result.update(run_case(work, directory, case, rootfs, console, assets))
         except Exception as exc:
             result.update(status='FAIL', message=str(exc))
             if isinstance(exc, ProtocolError):
