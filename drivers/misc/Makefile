@@ -79,3 +79,4 @@ obj-y	   	                += imsic_test.o
 obj-$(CONFIG_RISCV_DEBUG_PRINT_HOST) += my_debug_print.o
 obj-$(CONFIG_RISCV_DEBUG_PRINT_GUEST) += my_debug_print_guest.o
 obj-y += my_debug_trigger.o
+obj-y += bosc-did-mapper.o
