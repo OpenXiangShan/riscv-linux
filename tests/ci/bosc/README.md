@@ -216,6 +216,14 @@ tested in the outer Linux instance:
 | kmh-bosc-soc-1die16c-pcie-iommu | BOSC NVMe on one/three PCIe roots through native IOMMU |
 | kmh-v2-1core-genirq-iommu | Assigned genirq with IMSIC DMA MAP/UNMAP |
 
+BOSC native NVMe cases (`bosc-nvme-1`, `bosc-nvme-3`) and
+`bosc-vfio-nvme-s2` use `iommu-sys=on,iommu-bypass=off`. The wrapper's
+bit0 resets to 1 in QEMU, so bypass must be cleared before the built-in
+NVMe driver first probes; a workload script runs too late. The machine
+option sets each wrapper's reset value to 0, while its MMIO bit0 remains
+writable at runtime. These cases leave the DID mapper disabled and use the
+original PCI requester ID. KMH and virtio-iommu cases do not use this option.
+
 Genirq runs range/same/random on both host and guest. The deferred test starts
 two single-vCPU VMs with delay_ms=100, gets real vCPU TIDs from QMP and pins both
 to CPU0. Required printk/sched tracepoints must show deferred notification,

@@ -87,6 +87,9 @@ def command(work, directory, case, rootfs):
         machine += ',my-virtio-blk-image=' + str(disk)
     if case.get('nvme_roots'):
         machine += ',dw-pcie=on,iommu-sys=on'
+        if bosc:
+            # The built-in NVMe driver probes before workload scripts run.
+            machine += ',iommu-bypass=off'
         for i in range(case['nvme_roots']):
             disk = directory / f'nvme{i}.raw'
             with disk.open('wb') as stream:

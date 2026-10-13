@@ -7,6 +7,12 @@
 guest.config 内核、KVM AIA hwaccel、generated-dtb=on，以及 vfio-pci。
 本测试与 my-virtio 的 vfio-platform / virtio-iommu S2 测试独立。
 
+当前 `bosc-vfio-nvme-s2` 的外层 QEMU 参数包含
+`iommu-sys=on,iommu-bypass=off`，保证内建 NVMe 首次 probe 及后续 VFIO S2
+请求经过 IOMMU。Mapper 保持关闭，使用原 RID。下文历史启动命令及来源
+记录保持原样；用实现 wrapper bypass 的新 QEMU 重放 BOSC 命令时需补上
+`iommu-bypass=off`。KMH 用例不使用这个 BOSC 参数。
+
 ## 测试流程及 PASS 条件
 
 1. 宿主 `native-nvme` 检查 root-0 NVMe（serial `LINUXCI0`，BDF

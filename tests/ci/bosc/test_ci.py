@@ -20,6 +20,33 @@ from ltp import pcrypt_compat
 from guest.native_iommu import check_lifecycle, check_trace, translate
 
 
+class NativeIommuCommand(unittest.TestCase):
+    def test_bosc_bypass_disabled_before_nvme_probe(self):
+        from common import HERE, read_json
+        from runner import command
+
+        cases = read_json(HERE / 'cases.json')['cases']
+        for case in cases:
+            with self.subTest(case=case['id']), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                directory = work / 'result'
+                directory.mkdir()
+                with patch('runner.run_logged'):
+                    args = command(work, directory, case, work / 'rootfs.ext4')
+                options = args[args.index('-M') + 1].split(',')
+                native = bool(case.get('nvme_roots'))
+                self.assertEqual('iommu-sys=on' in options, native)
+                self.assertEqual('iommu-bypass=off' in options,
+                                 native and case['machine'] == 'bosc')
+                if native:
+                    devices = [args[i + 1] for i, arg in enumerate(args) if arg == '-device']
+                    for root in range(case['nvme_roots']):
+                        bus = (f'pcie-d0-p{root}' if case['machine'] == 'bosc' else
+                               'dw-pcie' + ('1' if root else ''))
+                        self.assertIn(f'nvme,drive=nvme{root},bus={bus},addr=0,serial=LINUXCI{root}',
+                                      devices)
+
+
 class NativeVfioEvidence(unittest.TestCase):
     def fixture(self):
         iohgatp = (8 << 60) | (7 << 44) | 0x90000

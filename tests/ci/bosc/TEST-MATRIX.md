@@ -218,6 +218,12 @@ cleanup 和功能证据在 `results/<case>/`；本轮执行脚本快照及 Linux
 
 ## 47 种子测试：测试点与通过条件
 
+BOSC 的 `bosc-nvme-1`、`bosc-nvme-3` 和 `bosc-vfio-nvme-s2` 当前额外使用
+`iommu-bypass=off`，在内建 NVMe 首次 probe 前关闭各 wrapper 的 bit0。
+Mapper 保持关闭，DID 使用原 PCI requester ID。下文记录的历史实际 argv
+对应当时尚未建模 PCIe bypass 的 QEMU；用当前 QEMU 重放这些 BOSC IOMMU
+命令时需补上 `iommu-bypass=off`。历史 PASS 不代表这次参数同步后已重跑。
+
 各项同时受上面的统一判定约束。LTP 的功能名称描述锁定二进制的覆盖范围，
 并非本次从 Linux 仓库编译的测试；kselftest 来自当前 Linux tree，CI helper 来自本目录。
 
