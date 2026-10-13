@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/dts-v1/;
+
+/* Single-die, hart0-only configuration with PCIe p0 and local addresses. */
+#include "kmh-bosc-soc-multidie.dtsi"
+
+/ {
+	model = "BOSC KMH 1-die 1-core IOMMU SoC";
+
+	memory@80000000 {
+		device_type = "memory";
+		numa-node-id = <0>;
+		reg = <0 0x80000000 0x3 0x40000000>;
+	};
+
+	pmem@3c0000000 {
+		compatible = "pmem-region", "nvdimm";
+		reg = <0x3 0xc0000000 0 0x20000000>;
+	};
+
+	pmem@3e0000000 {
+		compatible = "pmem-region", "nvdimm";
+		reg = <0x3 0xe0000000 0 0x80000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		my_reserved_buffer@90000000 {
+			compatible = "my,reserved-mem";
+			reg = <0 0x90000000 0 0x200000>;
+		};
+
+		region@3c0000000 {
+			reg = <0x3 0xc0000000 0 0x20000000>;
+			no-map;
+		};
+
+		region@3e0000000 {
+			reg = <0x3 0xe0000000 0 0x80000000>;
+			no-map;
+		};
+	};
+
+	distance-map {
+		compatible = "numa-distance-map-v1";
+		distance-matrix = <0 0 10>;
+	};
+};
+
+&{/chosen} {
+	boot-hartid = <0>;
+	stdout-path = "serial0:115200n8";
+	bootargs = "console=hvc0 earlycon=sbi loglevel=8 root=/dev/pmem0 rootwait rw iommu.passthrough=0 pcie_aspm=off pcie_port_pm=off task=0x0000000000000000 guest_task=0x0000000000000000";
+};
+
+&{/cpus} {
+	timebase-frequency = <13000000>;
+};
+
+&cpu0 {
+	status = "okay";
+};
+
+&uart0 {
+	interrupt-parent = <&aplic_s_die0>;
+	clock-frequency = <5600000>;
+};
+
+&{/soc/dma-controller@b000000} {
+	interrupt-parent = <&aplic_s_die0>;
+};
+
+&imsics_m {
+	reg = <0 0x1c000000 0 0x1000>;
+	interrupts-extended = <&cpu_intc0 11>;
+	riscv,hart-indexes = <0>;
+	riscv,group-index-bits = <0>;
+	/delete-property/ riscv,group-index-shift;
+};
+
+&imsics_s {
+	reg = <0 0x1d000000 0 0x8000>;
+	interrupts-extended = <&cpu_intc0 9>;
+	riscv,hart-indexes = <0>;
+	riscv,guest-index-bits = <3>;
+	riscv,group-index-bits = <0>;
+	/delete-property/ riscv,group-index-shift;
+};
+
+&mtimer {
+	interrupts-extended = <&cpu_intc0 7>;
+};
+
+&mswi {
+	interrupts-extended = <&cpu_intc0 3>;
+};
+
+&soc {
+	iommu0: iommu@4f80200000 {
+		compatible = "riscv,iommu";
+		reg = <0x4f 0x80200000 0 0x1000>;
+		#iommu-cells = <1>;
+		interrupt-parent = <&aplic_s_die0>;
+		interrupts = <36 1>, <37 1>, <38 1>, <39 1>;
+		msi-parent = <&imsics_s>;
+	};
+
+	did-mapper@4f80201000 {
+		compatible = "bosc,did-mapper";
+		reg = <0x4f 0x80201000 0 0x200>;
+	};
+};
+
+&pci0 {
+	status = "okay";
+	/* Select the DWC integrated MSI receiver before the IOMMU. */
+	/delete-property/ msi-parent;
+	iommu-map = <0 &iommu0 0 0x10000>;
+	dma-ranges = <0x02000000 0 0x80000000 0 0x80000000 0 0x80000000>;
+	ranges = <0x02000000 0 0x50000000 0x480 0 0 0x02000000>,
+		 <0x03000000 1 0 0x480 0x02000000 0 0x02000000>;
+};

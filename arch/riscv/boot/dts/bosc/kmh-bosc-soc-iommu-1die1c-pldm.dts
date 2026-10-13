@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/* Keep the single-core IOMMU topology with PLDM UART and PCIe Gen1. */
+#include "kmh-bosc-soc-iommu-1die1c.dts"
+
+&uart0 {
+	clock-frequency = <200000000>;
+	current-speed = <12500000>;
+};
+
+&pci0 {
+	max-link-speed = <1>;
+};

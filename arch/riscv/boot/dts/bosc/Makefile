@@ -5,6 +5,9 @@
 dtb-$(CONFIG_SOC_XIANGSHAN) += \
 	kmh-bosc-soc-1die16c.dtb \
 	kmh-bosc-soc-1die1c.dtb \
+	kmh-bosc-soc-iMSI-RX-1die1c.dtb \
+	kmh-bosc-soc-iommu-1die1c.dtb \
+	kmh-bosc-soc-iommu-1die1c-pldm.dtb \
 	kmh-v2-1core.dtb \
 	kmh-v2-2core.dtb \
 	kmh-v2-2core_h64.dtb \
