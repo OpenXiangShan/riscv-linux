@@ -116,8 +116,9 @@
 
 &pci0 {
 	status = "okay";
-	/* Select the DWC integrated MSI receiver before the IOMMU. */
+	/* The integrated receiver monitors MSI writes and forwards them. */
 	/delete-property/ msi-parent;
+	snps,imsi-rx-forward;
 	iommu-map = <0 &iommu0 0 0x10000>;
 	dma-ranges = <0x02000000 0 0x80000000 0 0x80000000 0 0x80000000>;
 	ranges = <0x02000000 0 0x50000000 0x480 0 0 0x02000000>,

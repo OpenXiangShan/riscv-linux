@@ -423,6 +423,9 @@ struct dw_pcie_rp {
 	int			msi_irq[MAX_MSI_CTRLS];
 	struct irq_domain	*irq_domain;
 	dma_addr_t		msi_data;
+	phys_addr_t		msi_page_phys;
+	u64			msi_target;
+	bool			msi_rx_forward;
 	struct irq_chip		*msi_irq_chip;
 	u32			num_vectors;
 	u32			irq_mask[MAX_MSI_CTRLS];

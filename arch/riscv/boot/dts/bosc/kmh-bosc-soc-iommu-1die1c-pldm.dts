@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: (GPL-2.0 OR MIT)
-/* Keep the single-core IOMMU topology with PLDM UART and PCIe Gen1. */
+/* Single-core PLDM IOMMU topology with PCIe Gen1 and S-mode IMSIC MSI. */
 #include "kmh-bosc-soc-iommu-1die1c.dts"
 
 &uart0 {
@@ -9,4 +9,6 @@
 
 &pci0 {
 	max-link-speed = <1>;
+	msi-parent = <&imsics_s>;
+	/delete-property/ snps,imsi-rx-forward;
 };

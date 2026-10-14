@@ -36,6 +36,16 @@ allOf:
             const: msi
 
 properties:
+  snps,imsi-rx-forward:
+    type: boolean
+    description:
+      The integrated MSI receiver monitors incoming MSI writes and also
+      forwards them to system memory. Allocate a dedicated landing page and
+      map it into the endpoint's IOMMU DMA domain when allocating MSI vectors.
+      The receiver has one target address, so all active vectors must use
+      the same MSI address. Not applicable with an external MSI controller
+      selected by msi-parent or msi-map.
+
   reg:
     description:
       At least DBI reg-space and peripheral devices CFG-space outbound window

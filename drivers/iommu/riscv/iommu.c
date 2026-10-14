@@ -19,7 +19,6 @@
 #include <linux/init.h>
 #include <linux/iommu.h>
 #include <linux/iopoll.h>
-#include <linux/irqchip/riscv-imsic.h>
 #include <linux/irqdomain.h>
 #include <linux/kernel.h>
 #include <linux/pci.h>
@@ -1669,7 +1668,6 @@ static int riscv_iommu_of_xlate(struct device *dev, const struct of_phandle_args
 static struct iommu_device *riscv_iommu_probe_device(struct device *dev)
 {
 	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
-	const struct imsic_global_config *imsic_global;
 	struct irq_domain *irqdomain = NULL;
 	struct riscv_iommu_device *iommu;
 	struct riscv_iommu_info *info;
@@ -1695,8 +1693,7 @@ static struct iommu_device *riscv_iommu_probe_device(struct device *dev)
 	if (!info)
 		return ERR_PTR(-ENOMEM);
 
-	imsic_global = imsic_get_global_config();
-	if (imsic_global && imsic_global->nr_ids) {
+	if (riscv_iommu_ir_supported(dev)) {
 		irqdomain = riscv_iommu_ir_irq_domain_create(iommu, dev, info);
 		if (!irqdomain) {
 			kfree(info);

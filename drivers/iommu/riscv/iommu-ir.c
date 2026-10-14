@@ -15,6 +15,22 @@
 #include "../iommu-pages.h"
 #include "iommu.h"
 
+bool riscv_iommu_ir_supported(struct device *dev)
+{
+#ifdef CONFIG_RISCV_IMSIC
+	struct irq_domain *domain, *imsic_domain = imsic_get_irqdomain();
+
+	if (!imsic_domain)
+		return false;
+
+	/* Only IMSIC targets use the RISC-V MSI page-table address scheme. */
+	for (domain = dev_get_msi_domain(dev); domain; domain = domain->parent)
+		if (domain == imsic_domain)
+			return true;
+#endif
+	return false;
+}
+
 static size_t riscv_iommu_ir_group_size(struct riscv_iommu_domain *domain)
 {
 	phys_addr_t mask = domain->msi_addr_mask;
@@ -730,6 +746,9 @@ void riscv_iommu_ir_get_resv_regions(struct device *dev, struct list_head *head)
 	struct iommu_resv_region *reg;
 	phys_addr_t addr;
 	size_t size, i;
+
+	if (!riscv_iommu_ir_supported(dev))
+		return;
 
 	imsic_global = imsic_get_global_config();
 	if (!imsic_global || !imsic_global->nr_ids)

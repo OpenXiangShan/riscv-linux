@@ -9,6 +9,7 @@
  */
 
 #include <linux/align.h>
+#include <linux/iommu.h>
 #include <linux/iopoll.h>
 #include <linux/irqchip/chained_irq.h>
 #include <linux/irqchip/irq-msi-lib.h>
@@ -18,6 +19,7 @@
 #include <linux/of_pci.h>
 #include <linux/pci_regs.h>
 #include <linux/platform_device.h>
+#include <linux/scatterlist.h>
 
 #include "../../pci.h"
 #include "pcie-designware.h"
@@ -95,12 +97,14 @@ static void dw_pci_setup_msi_msg(struct irq_data *d, struct msi_msg *msg)
 {
 	struct dw_pcie_rp *pp = irq_data_get_irq_chip_data(d);
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
-	u64 msi_target;
 
-	msi_target = (u64)pp->msi_data;
-
-	msg->address_lo = lower_32_bits(msi_target);
-	msg->address_hi = upper_32_bits(msi_target);
+	if (pp->msi_rx_forward)
+		msi_msg_set_addr(irq_data_get_msi_desc(d), msg,
+				 pp->msi_page_phys);
+	else {
+		msg->address_lo = lower_32_bits(pp->msi_data);
+		msg->address_hi = upper_32_bits(pp->msi_data);
+	}
 
 	msg->data = d->hwirq;
 
@@ -172,19 +176,51 @@ static int dw_pcie_irq_domain_alloc(struct irq_domain *domain,
 				    void *args)
 {
 	struct dw_pcie_rp *pp = domain->host_data;
+	msi_alloc_info_t *info = args;
+	struct msi_msg msg = {};
+	u64 msi_target = 0;
 	unsigned long flags;
 	u32 i;
-	int bit;
+	int bit, ret;
+
+	if (pp->msi_rx_forward) {
+		/* Map for the endpoint, whose DMA domain may differ from the RC's. */
+		ret = iommu_dma_prepare_msi(info->desc, pp->msi_page_phys);
+		if (ret)
+			return ret;
+
+		msi_msg_set_addr(info->desc, &msg, pp->msi_page_phys);
+		msi_target = ((u64)msg.address_hi << 32) | msg.address_lo;
+		if (!info->desc->pci.msi_attrib.is_msix &&
+		    !info->desc->pci.msi_attrib.is_64 && msg.address_hi)
+			return -ERANGE;
+	}
 
 	raw_spin_lock_irqsave(&pp->lock, flags);
 
+	/* One receiver cannot monitor different IOVAs at the same time. */
+	if (pp->msi_rx_forward &&
+	    !bitmap_empty(pp->msi_irq_in_use, pp->num_vectors) &&
+	    pp->msi_target != msi_target) {
+		bit = -EBUSY;
+		goto unlock;
+	}
+
 	bit = bitmap_find_free_region(pp->msi_irq_in_use, pp->num_vectors,
 				      order_base_2(nr_irqs));
+	if (bit >= 0 && pp->msi_rx_forward) {
+		struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
 
+		pp->msi_target = msi_target;
+		dw_pcie_writel_dbi(pci, PCIE_MSI_ADDR_LO, msg.address_lo);
+		dw_pcie_writel_dbi(pci, PCIE_MSI_ADDR_HI, msg.address_hi);
+	}
+
+unlock:
 	raw_spin_unlock_irqrestore(&pp->lock, flags);
 
 	if (bit < 0)
-		return -ENOSPC;
+		return bit;
 
 	for (i = 0; i < nr_irqs; i++)
 		irq_domain_set_info(domain, virq + i, bit + i,
@@ -251,7 +287,7 @@ EXPORT_SYMBOL_GPL(dw_pcie_free_msi);
 void dw_pcie_msi_init(struct dw_pcie_rp *pp)
 {
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
-	u64 msi_target = (u64)pp->msi_data;
+	u64 msi_target = pp->msi_rx_forward ? pp->msi_target : pp->msi_data;
 	u32 ctrl, num_ctrls;
 
 	if (!pci_msi_enabled() || !pp->has_msi_ctrl)
@@ -321,6 +357,8 @@ int dw_pcie_msi_host_init(struct dw_pcie_rp *pp)
 	struct device *dev = pci->dev;
 	struct platform_device *pdev = to_platform_device(dev);
 	u64 *msi_vaddr = NULL;
+	size_t msi_size = pp->msi_rx_forward ? PAGE_SIZE : sizeof(u64);
+	struct sg_table sgt;
 	int ret;
 	u32 ctrl, num_ctrls;
 
@@ -372,13 +410,13 @@ int dw_pcie_msi_host_init(struct dw_pcie_rp *pp)
 	 */
 	ret = dma_set_coherent_mask(dev, DMA_BIT_MASK(32));
 	if (!ret)
-		msi_vaddr = dmam_alloc_coherent(dev, sizeof(u64), &pp->msi_data,
+		msi_vaddr = dmam_alloc_coherent(dev, msi_size, &pp->msi_data,
 						GFP_KERNEL);
 
 	if (!msi_vaddr) {
 		dev_warn(dev, "Failed to allocate 32-bit MSI address\n");
 		dma_set_coherent_mask(dev, DMA_BIT_MASK(64));
-		msi_vaddr = dmam_alloc_coherent(dev, sizeof(u64), &pp->msi_data,
+		msi_vaddr = dmam_alloc_coherent(dev, msi_size, &pp->msi_data,
 						GFP_KERNEL);
 		if (!msi_vaddr) {
 			dev_err(dev, "Failed to allocate MSI address\n");
@@ -387,7 +425,30 @@ int dw_pcie_msi_host_init(struct dw_pcie_rp *pp)
 		}
 	}
 
+	if (!pp->msi_rx_forward)
+		return 0;
+
+	/* The generic MSI mapper needs a PA, not the RC's DMA address. */
+	ret = dma_get_sgtable(dev, &sgt, msi_vaddr, pp->msi_data, PAGE_SIZE);
+	if (ret)
+		goto err_free_msi;
+	if (sgt.orig_nents != 1 || sgt.sgl->offset ||
+	    sgt.sgl->length < PAGE_SIZE) {
+		ret = -EINVAL;
+	} else {
+		pp->msi_page_phys = page_to_phys(sg_page(sgt.sgl));
+		pp->msi_target = pp->msi_page_phys;
+	}
+	sg_free_table(&sgt);
+	if (ret)
+		goto err_free_msi;
+
 	return 0;
+
+err_free_msi:
+	dev_err(dev, "Failed to get MSI landing page: %d\n", ret);
+	dw_pcie_free_msi(pp);
+	return ret;
 }
 EXPORT_SYMBOL_GPL(dw_pcie_msi_host_init);
 
@@ -574,6 +635,7 @@ int dw_pcie_host_init(struct dw_pcie_rp *pp)
 	int ret;
 
 	raw_spin_lock_init(&pp->lock);
+	pp->msi_rx_forward |= of_property_present(np, "snps,imsi-rx-forward");
 
 	bridge = devm_pci_alloc_host_bridge(dev, 0);
 	if (!bridge)
