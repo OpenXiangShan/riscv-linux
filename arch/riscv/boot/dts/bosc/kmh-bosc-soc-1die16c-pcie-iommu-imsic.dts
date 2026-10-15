@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+#include "kmh-bosc-soc-1die16c-pcie-iommu.dts"
+
+/* VFIO/KVM requires the IMSIC IRQ hierarchy for VS-file interrupt remapping. */
+&{/soc/pci@4f00000000} {
+	/delete-property/ snps,imsi-rx-forward;
+	msi-parent = <&imsics_s>;
+};
+
+&{/soc/pci@4f00800000} {
+	/delete-property/ snps,imsi-rx-forward;
+	msi-parent = <&imsics_s>;
+};
+
+&{/soc/pci@4f01000000} {
+	/delete-property/ snps,imsi-rx-forward;
+	msi-parent = <&imsics_s>;
+};

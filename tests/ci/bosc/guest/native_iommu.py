@@ -102,7 +102,7 @@ def snapshot(machine, gpas=()):
         result = {'machine': machine, 'did': 0x100, 'mmio': mmio, 'caps': caps,
                   'ddtp': ddtp, 'dc_address': dc_address, 'dc': dc, 'msi': entries,
                   'dma': dma, 'host_msi': []}
-        if (machine == 'kmh' and dc['tc'] & 1 and not dc['tc'] & 32
+        if (dc['tc'] & 1 and not dc['tc'] & 32
                 and dc['iohgatp'] >> 60 == 0 and dc['fsc'] >> 60 in (8, 9, 10)):
             # Host MSI uses ordinary S1 mappings of each CPU's IMSIC S-file.
             for cpu in sorted(Path('/sys/devices/system/cpu').glob('cpu[0-9]*')):
@@ -112,15 +112,6 @@ def snapshot(machine, gpas=()):
                 address = PLATFORMS[machine][1] + int(cpu.name[3:]) * 0x8000
                 result['host_msi'].append({'iova': address,
                     'hpa': translate(mem.u64, dc['fsc'], address, stage2=False)})
-        if machine == 'bosc':
-            config = os.open('/sys/bus/pci/devices/0000:00:00.0/config', os.O_RDONLY)
-            try:
-                def reg(offset):
-                    return struct.unpack('<I', os.pread(config, 4, offset))[0]
-                result['dwc_msi'] = {'target': reg(0x820) | reg(0x824) << 32,
-                                     'enable': reg(0x828), 'mask': reg(0x82c)}
-            finally:
-                os.close(config)
         return result
     finally:
         mem.close()
@@ -134,17 +125,12 @@ def check_host(snap, machine):
     # The spec requires Off when IOHGATP.MODE is Bare. PPN need not be zero.
     require(dc['msiptp'] >> 60 == 0, 'host G-stage Bare requires MSIPTP Off')
     require(not snap['msi'], 'unexpected active host MSI page-table entries')
-    if machine == 'kmh':
-        imsic = PLATFORMS[machine][1]
-        mappings = snap['host_msi']
-        require(mappings and len({p['iova'] for p in mappings}) == len(mappings)
-                and all(p['iova'] == p['hpa'] and imsic <= p['hpa'] < imsic + 16 * 0x8000
-                        and (p['hpa'] - imsic) % 0x8000 == 0 for p in mappings),
-                'host S1 IMSIC S-file mappings missing/incorrect')
-    else:
-        receiver = snap['dwc_msi']
-        require(0x80000000 <= receiver['target'] < 0x100000000
-                and receiver['enable'] & ~receiver['mask'], 'DWC MSI receiver inactive')
+    imsic = PLATFORMS[machine][1]
+    mappings = snap['host_msi']
+    require(mappings and len({p['iova'] for p in mappings}) == len(mappings)
+            and all(p['iova'] == p['hpa'] and imsic <= p['hpa'] < imsic + 16 * 0x8000
+                    and (p['hpa'] - imsic) % 0x8000 == 0 for p in mappings),
+            'host S1 IMSIC S-file mappings missing/incorrect')
 
 
 def check_lifecycle(data, machine, nonce):
@@ -192,15 +178,8 @@ def check_lifecycle(data, machine, nonce):
     require(not released['tc'] & 1 or (released['iohgatp'] >> 60 == 0
             and released['msiptp'] >> 60 == 0), 'guest translation still active after QEMU exit')
     check_host(data['post'], machine)
-    if machine == 'bosc':
-        # BOSC DTS removes msi-parent. Host MSI is intercepted by the DWC
-        # receiver, whose dynamically allocated target is programmed at 0x820.
-        receiver = data['post']['dwc_msi']
-        require(receiver['target'] == data['pre']['dwc_msi']['target'],
-                'DWC MSI receiver not restored')
-    else:
-        require({p['iova'] for p in data['post']['host_msi']} ==
-                {p['iova'] for p in data['pre']['host_msi']}, 'host S-file coverage changed')
+    require({p['iova'] for p in data['post']['host_msi']} ==
+            {p['iova'] for p in data['pre']['host_msi']}, 'host S-file coverage changed')
     return targets
 
 
@@ -222,14 +201,13 @@ def check_trace(text, data, targets):
         require(len(pages) == 256 and all(n == 256 for n in hits.values()),
                 'read/write DMA does not cover all 256 sampled S2 pages')
         counts.append(hits)
-    if data['machine'] == 'kmh':
-        last_guest_msi = max(m.end() for m, (_, target) in zip(msi_matches, msi)
-                             if target in targets)
-        host_pages = {(p['iova'], p['hpa']) for p in data['post']['host_msi']}
-        require(any(m.start() > last_guest_msi and direction in ('WR', 'RW')
-                    and (a, b) in host_pages
-                    for m, (direction, a, b) in zip(dma_matches, dma)),
-                'no host S1 MSI write after VM release')
+    last_guest_msi = max(m.end() for m, (_, target) in zip(msi_matches, msi)
+                         if target in targets)
+    host_pages = {(p['iova'], p['hpa']) for p in data['post']['host_msi']}
+    require(any(m.start() > last_guest_msi and direction in ('WR', 'RW')
+                and (a, b) in host_pages
+                for m, (direction, a, b) in zip(dma_matches, dma)),
+            'no host S1 MSI write after VM release')
     return {'dma_matches': counts, 'msi_transactions': len(msi),
             'vs_files': [hex(target) for target in targets], 'iommu_faults': 0}
 

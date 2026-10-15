@@ -214,6 +214,7 @@ tested in the outer Linux instance:
 | kmh-v2-4core-genirq | Host/guest genirq and two-VM deferred notification |
 | kmh-v2-4core-pcie-iommu | KMH NVMe on one/two PCIe roots through native IOMMU |
 | kmh-bosc-soc-1die16c-pcie-iommu | BOSC NVMe on one/three PCIe roots through independent native IOMMUs, with forwarded iMSI-RX |
+| kmh-bosc-soc-1die16c-pcie-iommu-imsic | BOSC VFIO NVMe S2 and IMSIC VS-file migration |
 | kmh-v2-1core-genirq-iommu | Assigned genirq with IMSIC DMA MAP/UNMAP |
 
 BOSC native NVMe cases (`bosc-nvme-1`, `bosc-nvme-3`) and
@@ -227,7 +228,9 @@ original PCI requester ID. KMH and virtio-iommu cases do not use this option.
 Each BOSC RC maps RID directly to its own IOMMU at 0x4f80200000 + port*0x10000.
 Native NVMe cases set `snps,imsi-rx-forward`, so the DWC MSI allocator maps the
 landing page through the endpoint DMA domain. The kernel and current modules
-are built together with `CONFIG_IRQ_MSI_IOMMU=y`.
+are built together with `CONFIG_IRQ_MSI_IOMMU=y`. The VFIO S2 case uses the
+IMSIC DTS instead: VS-file migration needs the IMSIC/IOMMU-IR IRQ hierarchy,
+which the integrated DWC receiver does not provide.
 
 Genirq runs range/same/random on both host and guest. The deferred test starts
 two single-vCPU VMs with delay_ms=100, gets real vCPU TIDs from QMP and pins both
@@ -341,7 +344,7 @@ for assertions, commands and run evidence. The earlier 28-case full regression
 in TEST-MATRIX.md predates these two additions.
 
 Before assignment and after release, the host must use S1 with G-stage Bare
-and MSIPTP Off, as required by the IOMMU specification. KMH host MSI delivery
-is checked through S1 page-table mappings, ordinary DMA-write trace and IRQ
-growth; BOSC uses its DWC MSI receiver. Flat MSI page-table entries and remap
+and MSIPTP Off, as required by the IOMMU specification. Both KMH and BOSC VFIO
+host MSI delivery is checked through S1 IMSIC page-table mappings, ordinary
+DMA-write trace and IRQ growth. Flat MSI page-table entries and remap
 trace are required during guest S2 assignment, not during host operation.

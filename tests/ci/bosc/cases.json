@@ -368,7 +368,7 @@
     },
     {
       "id": "bosc-vfio-nvme-s2", "machine": "bosc",
-      "dt": "kmh-bosc-soc-1die16c-pcie-iommu", "cpus": 16,
+      "dt": "kmh-bosc-soc-1die16c-pcie-iommu-imsic", "cpus": 16,
       "group": "native-iommu", "tier": "full",
       "inner": "vfio-nvme-s2", "nvme_roots": 1,
       "tests": ["boot", "thp-default", "native-nvme", "inner-vfio-nvme-s2"],

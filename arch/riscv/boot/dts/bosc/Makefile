@@ -27,6 +27,7 @@ dtb-$(CONFIG_SOC_XIANGSHAN) += \
 dtb-$(CONFIG_SOC_XIANGSHAN) += kmh-v2-4core-genirq.dtb \
 	kmh-v2-4core-pcie-iommu.dtb \
 	kmh-bosc-soc-1die16c-pcie-iommu.dtb \
+	kmh-bosc-soc-1die16c-pcie-iommu-imsic.dtb \
 	kmh-v2-1core-genirq-iommu.dtb
 
 obj-$(CONFIG_BUILTIN_DTB) += $(addsuffix .o, $(dtb-y))

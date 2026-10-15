@@ -22,9 +22,9 @@ from guest.native_iommu import check_lifecycle, check_trace, translate
 
 class NativeIommuCommand(unittest.TestCase):
     def test_bosc_compiled_dt_routes(self):
-        from common import SOURCE
+        from common import SOURCE, HERE, read_json
         dts = SOURCE / 'arch/riscv/boot/dts/bosc'
-        for route, suffix in [('imsi-rx', '')]:
+        for route, suffix in [('imsi-rx', ''), ('imsic', '-imsic')]:
             with self.subTest(route=route), tempfile.TemporaryDirectory() as tmp:
                 dtb = Path(tmp) / 'board.dtb'
                 source = subprocess.check_output(['cpp', '-nostdinc', '-undef', '-D__DTS__',
@@ -46,6 +46,9 @@ class NativeIommuCommand(unittest.TestCase):
                                      route == 'imsi-rx')
                     self.assertEqual(prop(node, 'msi-parent').returncode == 0, route == 'imsic')
                 self.assertEqual(len(set(targets)), 3)
+        cases = {c['id']: c for c in read_json(HERE / 'cases.json')['cases']}
+        self.assertTrue(cases['bosc-vfio-nvme-s2']['dt'].endswith('-imsic'))
+        self.assertFalse(cases['bosc-nvme-3']['dt'].endswith('-imsic'))
 
     def test_bosc_bypass_disabled_before_nvme_probe(self):
         from common import HERE, read_json
@@ -174,29 +177,28 @@ class NativeVfioEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'permission'):
             translate(table.__getitem__, atp, address, stage2=False)
 
-    def test_bosc_dwc_receiver_restoration(self):
+    def test_bosc_imsic_restoration(self):
         data, trace = self.fixture()
         data['machine'] = 'bosc'
-        receiver = {'target': 0x82400000, 'enable': 0xffffffff, 'mask': 0xfffffff8}
         host_dc = {'mask': 0x30000007f, 'pattern': 0x1d000}
         for name in ('pre', 'post'):
             data[name]['machine'] = 'bosc'
             data[name]['dc'].update(host_dc)
-            data[name]['dwc_msi'] = receiver.copy()
-            data[name]['host_msi'] = []
+            data[name]['host_msi'] = [{'iova': 0x1d000000, 'hpa': 0x1d000000}]
         for cpu, phase in enumerate(data['phases']):
             phase['snapshot']['machine'] = 'bosc'
             phase['snapshot']['msi'][0]['hpa'] = 0x1d001000 + cpu * 0x8000
         trace = trace.replace('-> 0x3b001000', '-> 0x1d001000').replace(
-                '-> 0x3b009000', '-> 0x1d009000')
+                '-> 0x3b009000', '-> 0x1d009000').replace(
+                'WR 0x3b000000 -> 0x3b000000', 'WR 0x1d000000 -> 0x1d000000')
         targets = check_lifecycle(data, 'bosc', 'test')
         self.assertEqual(check_trace(trace, data, targets)['iommu_faults'], 0)
         for target in (0x1d001000, 0x82401000):
             bad = copy.deepcopy(data)
-            bad['post']['dwc_msi']['target'] = target
+            bad['post']['host_msi'][0]['hpa'] = target
             with self.assertRaises(ValueError):
                 check_lifecycle(bad, 'bosc', 'test')
-        data['post']['dwc_msi']['enable'] = 0
+        data['post']['host_msi'] = []
         with self.assertRaises(ValueError):
             check_lifecycle(data, 'bosc', 'test')
 

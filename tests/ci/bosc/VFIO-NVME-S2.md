@@ -2,7 +2,7 @@
 
 新增两个 full-tier 用例：`kmh-vfio-nvme-s2`（4 核）和
 `bosc-vfio-nvme-s2`（16 核）。复用 `kmh-v2-4core-pcie-iommu.dts` 和
-`kmh-bosc-soc-1die16c-pcie-iommu.dts`，保留 BOSC `dma-ranges`。
+`kmh-bosc-soc-1die16c-pcie-iommu-imsic.dts`，保留 BOSC `dma-ranges`。
 外层 TCG 使用仓库 DTB 和 OpenSBI fw_jump 的五段式启动；内层使用当前
 guest.config 内核、KVM AIA hwaccel、generated-dtb=on，以及 vfio-pci。
 本测试与 my-virtio 的 vfio-platform / virtio-iommu S2 测试独立。
@@ -13,6 +13,18 @@ guest.config 内核、KVM AIA hwaccel、generated-dtb=on，以及 vfio-pci。
 记录保持原样；用实现 wrapper bypass 的新 QEMU 重放 BOSC 命令时需补上
 `iommu-bypass=off`。KMH 用例不使用这个 BOSC 参数。
 
+## 当前 MSI 路由（2026-10-15）
+
+BOSC VFIO case 的三个 RC 分别连接本 RC 的 IOMMU，RID 不加 segment
+偏移；PCIe 的 `msi-parent` 指向 IMSIC，未设置 `snps,imsi-rx-forward`。
+宿主恢复后的 S-file S1 页表和真实 MSI 写在 KMH、BOSC 上都必须验证。
+
+普通 BOSC NVMe case 继续使用 `kmh-bosc-soc-1die16c-pcie-iommu.dts`
+的 iMSI-RX forwarding 路由，验证落地页通过 endpoint MSI domain 建映射。
+该 DWC IRQ hierarchy 没有 VFIO VS-file remapping 能力，不能用
+`allow_unsafe_interrupts=1` 代替迁移验收。下方历史 DWC receiver 结果
+保留原样，不代表当前路由。
+
 ## 测试流程及 PASS 条件
 
 1. 宿主 `native-nvme` 检查 root-0 NVMe（serial `LINUXCI0`，BDF
@@ -20,8 +32,8 @@ guest.config 内核、KVM AIA hwaccel、generated-dtb=on，以及 vfio-pci。
    MSI-X 队列 IRQ 增长。BOSC 另检查 DT dma-ranges 和 inbound iATU。
 2. 只允许 CI NVMe 和它的 RC 在同一 IOMMU group。绑定 `vfio-pci` 前检查宿主
    DC 有效、S1 开启、G-stage 为 Bare、MSIPTP.MODE 为 Off；PPN 可以非零。
-   KMH 遍历 S1 页表验证在线 CPU 的 IMSIC S-file 恒等映射；BOSC 检查 DWC
-   MSI receiver 的有效目标和 enable/mask。然后绑定 `vfio-pci`。
+   KMH、BOSC 均遍历 S1 页表验证在线 CPU 的 IMSIC S-file 恒等映射，
+   然后绑定 `vfio-pci`。
    `allow_unsafe_interrupts` 必须为 N。设备的原生 IOMMU DID 为 0x100。
 3. 内层 QEMU 启动时暂停，由 QMP 取得唯一 vCPU TID，先绑定宿主 CPU0。
    guest NVMe 对独立偏移 4 MiB 做 1 MiB direct write/read，验证 SHA256 和 IRQ。
@@ -36,16 +48,13 @@ guest.config 内核、KVM AIA hwaccel、generated-dtb=on，以及 vfio-pci。
 6. guest 正常 poweroff，内层唯一 INNER_RESULT=0、QEMU exit=0。
    读取释放后的 DC，要求不再挂载 S2；恢复宿主 nvme 驱动后，用 direct I/O
    校验两份 guest 数据，并在 8 MiB 偏移重新写读，要求 IRQ 增长。
-   DC 恢复 S1 DMA domain、G-stage Bare、MSIPTP.MODE Off；KMH 再次遍历
-   S1 页表验证宿主 S-file 映射。BOSC DTS 使用 DWC 内置 MSI receiver，
-   检查 root-0 0x820/0x824 的目标和 0x828/0x82c 的 enable/mask，receiver
-   目标必须与启动时相同。
+   DC 恢复 S1 DMA domain、G-stage Bare、MSIPTP.MODE Off；两种机器均
+   再次遍历 S1 页表验证宿主 S-file 映射。
 7. 外层 QEMU 的原始 `riscv_iommu_dma/msi/flt/cmd` trace 必须证明实际读写
-   DMA 与采样 S2 PTE 一致、MSI 先后到达两个 VS-files；KMH 退出后还要求
+   DMA 与采样 S2 PTE 一致、MSI 先后到达两个 VS-files；两种机器均要求
    最后一次 guest VS-file MSI 之后出现经普通 S1 DMA 翻译写到宿主 S-file 的
-   trace。BOSC 宿主 MSI 由 RC 内置 receiver 截获，不经过
-   IOMMU MSI trace，以 receiver 配置、恢复后的 DC、direct I/O 和 IRQ
-   增长验证。整个运行不能出现 IOMMU fault。缺项一律 FAIL，不进入 SKIP 白名单。
+   trace，并验证恢复后的 DC、direct I/O 和 IRQ 增长。整个运行不能出现
+   IOMMU fault。缺项一律 FAIL，不进入 SKIP 白名单。
 
 规范要求 `IOHGATP.MODE=Bare` 时 `MSIPTP.MODE=Off`，否则该 DC 属于保留配置，
 参考模型报告 DDT entry misconfigured（259）。因此宿主阶段不要求 MSI 页表项
