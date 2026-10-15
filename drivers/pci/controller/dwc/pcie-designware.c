@@ -534,6 +534,9 @@ int dw_pcie_prog_outbound_atu(struct dw_pcie *pci,
 	if (atu->index >= pci->num_ob_windows)
 		return -ENOSPC;
 
+	if (pci->ops && pci->ops->outbound_addr_fixup)
+		parent_bus_addr = pci->ops->outbound_addr_fixup(pci, parent_bus_addr);
+
 	limit_addr = parent_bus_addr + atu->size - 1;
 
 	if ((limit_addr & ~pci->region_limit) != (parent_bus_addr & ~pci->region_limit) ||

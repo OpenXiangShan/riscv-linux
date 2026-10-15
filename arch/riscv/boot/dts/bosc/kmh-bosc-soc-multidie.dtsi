@@ -420,7 +420,7 @@
 
         /* PCIe root complexes */
         pci0: pci@4f00000000 {
-            compatible = "snps,dw-pcie";
+            compatible = "bosc,kmh-bosc-soc-pcie";
             device_type = "pci";
             status = "disabled";
             linux,pci-domain = <0x00>;
@@ -467,7 +467,7 @@
         };
 
         pci@4f00800000 {
-            compatible = "snps,dw-pcie";
+            compatible = "bosc,kmh-bosc-soc-pcie";
             device_type = "pci";
             status = "disabled";
             linux,pci-domain = <0x01>;
@@ -508,7 +508,7 @@
         };
 
         pci@4f01000000 {
-            compatible = "snps,dw-pcie";
+            compatible = "bosc,kmh-bosc-soc-pcie";
             device_type = "pci";
             status = "disabled";
             linux,pci-domain = <0x02>;

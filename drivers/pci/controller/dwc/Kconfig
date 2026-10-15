@@ -94,6 +94,18 @@ config PCIE_BT1
 	  Enables support for the PCIe controller in the Baikal-T1 SoC to work
 	  in host mode. It's based on the Synopsys DWC PCIe v4.60a IP-core.
 
+config PCIE_KMH_BOSC_SOC
+	bool "BOSC Kunminghu SoC PCIe controller"
+	depends on OF && (SOC_XIANGSHAN || COMPILE_TEST)
+	depends on PCI_MSI
+	default y if SOC_XIANGSHAN
+	select PCIE_DW_HOST
+	help
+	  Enables support for the DesignWare PCIe root complexes in the BOSC
+	  Kunminghu SoC. The SoC fabric consumes the hardware die ID before
+	  transactions reach the root complex, so outbound iATU windows use
+	  RC-local addresses while CPU resources retain their global addresses.
+
 config PCI_IMX6
 	bool
 

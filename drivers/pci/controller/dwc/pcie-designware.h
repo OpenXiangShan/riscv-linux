@@ -484,6 +484,8 @@ struct dw_pcie_ep {
 
 struct dw_pcie_ops {
 	u64	(*cpu_addr_fixup)(struct dw_pcie *pcie, u64 cpu_addr);
+	/* Convert a parent-bus address to the outbound iATU input address. */
+	u64	(*outbound_addr_fixup)(struct dw_pcie *pcie, u64 parent_bus_addr);
 	u32	(*read_dbi)(struct dw_pcie *pcie, void __iomem *base, u32 reg,
 			    size_t size);
 	void	(*write_dbi)(struct dw_pcie *pcie, void __iomem *base, u32 reg,

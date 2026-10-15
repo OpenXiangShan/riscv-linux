@@ -3,6 +3,7 @@
 # kunminghu-v2 has the H externsion, kmh-v1 don't have
 
 dtb-$(CONFIG_SOC_XIANGSHAN) += \
+	kmh-bosc-soc-1die1c-pcie-die1.dtb \
 	kmh-bosc-soc-1die16c.dtb \
 	kmh-bosc-soc-1die1c.dtb \
 	kmh-bosc-soc-iMSI-RX-1die1c.dtb \

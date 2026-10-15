@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/pci/bosc,kmh-bosc-soc-pcie.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: BOSC Kunminghu SoC DesignWare PCIe root complex
+
+maintainers:
+  - Yaxing Guo <guoyaxing@bosc.ac.cn>
+
+description: |
+  The BOSC Kunminghu SoC integrates Synopsys DesignWare PCIe root complexes.
+  Global CPU peripheral addresses carry the hardware die ID in bits 46:44.
+  The fabric removes that field before a transaction reaches the selected
+  root complex. Outbound iATU BASE/LIMIT must therefore use RC-local input
+  addresses. CPU resource mappings, PCI target addresses and inbound DMA
+  addresses retain their normal meanings. Local addresses without a die ID
+  use the same controller interface.
+
+allOf:
+  - $ref: /schemas/pci/snps,dw-pcie.yaml#
+  - if:
+      required:
+        - snps,imsi-rx-forward
+    then:
+      properties:
+        msi-parent: false
+        msi-map: false
+
+properties:
+  compatible:
+    const: bosc,kmh-bosc-soc-pcie
+
+  reg:
+    items:
+      - description: DBI registers, including the integrated iATU registers
+      - description: Downstream configuration space window
+
+  reg-names:
+    items:
+      - const: dbi
+      - const: config
+
+  interrupts:
+    items:
+      - description: Integrated MSI receiver interrupt
+      - description: Hot-plug interrupt
+
+  interrupt-names:
+    items:
+      - const: msi
+      - const: hp
+
+  msi-parent: true
+
+  snps,imsi-rx-forward: true
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - interrupt-names
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    soc {
+      #address-cells = <2>;
+      #size-cells = <2>;
+
+      pcie@104f00000000 {
+        compatible = "bosc,kmh-bosc-soc-pcie";
+        device_type = "pci";
+        reg = <0x104f 0x00000000 0x0 0x00400000>,
+              <0x1048 0x00000000 0x0 0x10000000>;
+        reg-names = "dbi", "config";
+        #address-cells = <3>;
+        #size-cells = <2>;
+        #interrupt-cells = <1>;
+        bus-range = <0 0xff>;
+        num-lanes = <1>;
+        max-link-speed = <1>;
+        interrupt-parent = <&aplic>;
+        interrupts = <13 IRQ_TYPE_LEVEL_HIGH>, <18 IRQ_TYPE_LEVEL_HIGH>;
+        interrupt-names = "msi", "hp";
+        interrupt-map-mask = <0 0 0 7>;
+        interrupt-map = <0 0 0 1 &aplic 14 IRQ_TYPE_LEVEL_HIGH>,
+                        <0 0 0 2 &aplic 15 IRQ_TYPE_LEVEL_HIGH>,
+                        <0 0 0 3 &aplic 16 IRQ_TYPE_LEVEL_HIGH>,
+                        <0 0 0 4 &aplic 17 IRQ_TYPE_LEVEL_HIGH>;
+        snps,imsi-rx-forward;
+        ranges = <0x02000000 0 0x50000000 0x1480 0 0 0x02000000>,
+                 <0x43000000 1 0x00000000 0x1480 0x02000000 0 0x02000000>;
+      };
+    };
