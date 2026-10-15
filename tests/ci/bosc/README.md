@@ -230,7 +230,8 @@ Native NVMe cases set `snps,imsi-rx-forward`, so the DWC MSI allocator maps the
 landing page through the endpoint DMA domain. The kernel and current modules
 are built together with `CONFIG_IRQ_MSI_IOMMU=y`. The VFIO S2 case uses the
 IMSIC DTS instead: VS-file migration needs the IMSIC/IOMMU-IR IRQ hierarchy,
-which the integrated DWC receiver does not provide.
+which the integrated DWC receiver does not provide. Native cases fail on any
+IOMMU fault or NVMe timeout even if data I/O and IRQ monitoring complete.
 
 Genirq runs range/same/random on both host and guest. The deferred test starts
 two single-vCPU VMs with delay_ms=100, gets real vCPU TIDs from QMP and pins both

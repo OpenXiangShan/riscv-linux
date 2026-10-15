@@ -11,6 +11,8 @@ FATAL = re.compile(r'Kernel panic|Oops:|BUG:|Unable to handle kernel|general pro
                    r'\[\s*[0-9.]+\]\s+WARNING:|watchdog:.*lockup|'
                    r'FATAL: No root device found|I/O error, dev|Buffer I/O error|EXT4-fs error|'
                    r'qemu-system-riscv64:.*(?:fatal|error)')
+NATIVE_IOMMU_FATAL = re.compile(r'riscv,iommu [^\n]*: Fault [0-9]+|'
+                                r'nvme nvme[0-9]+:[^\n]*(?:timeout|timed out|failed|resetting)')
 
 
 def clean(text):
@@ -34,6 +36,8 @@ def results(text, nonce, case):
     text = clean(text)
     if FATAL.search(text):
         raise ValueError('fatal kernel/QEMU output: ' + FATAL.search(text)[0])
+    if case.get('nvme_roots') and NATIVE_IOMMU_FATAL.search(text):
+        raise ValueError('native IOMMU/NVMe error: ' + NATIVE_IOMMU_FATAL.search(text)[0])
     text = protocol_text(text)
     begin = f'CI_BEGIN {nonce} {case["id"]}'
     ends = re.findall(rf'(?m)^CI_END {nonce} {case["id"]} ([0-9]+)$', text)

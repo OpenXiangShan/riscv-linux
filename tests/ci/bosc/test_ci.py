@@ -213,6 +213,15 @@ class Protocol(unittest.TestCase):
     def test_valid(self):
         self.assertEqual(len(results(self.log(), self.nonce, self.case)), 2)
 
+    def test_native_nvme_rejects_faults_even_if_io_completes(self):
+        case = dict(self.case, nvme_roots=1)
+        results(self.log() + 'Kernel command line: nvme.admin_timeout=3', self.nonce, case)
+        for message in ('riscv,iommu 4f80200000.iommu: Fault 15 devid: 0x100',
+                        'nvme nvme1: I/O tag 0 QID 0 timeout, disable controller',
+                        'nvme nvme2: Identify Controller failed (-4)'):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, 'native IOMMU/NVMe'):
+                results(self.log() + message, self.nonce, case)
+
     def test_printk_interleaves_nonce(self):
         text = self.log().replace('CI_RESULT abcdef mm 0',
             'CI_RESULT abc[    3.605999] EXT4-fs (vda): mounted\ndef mm 0')
