@@ -21,6 +21,32 @@ from guest.native_iommu import check_lifecycle, check_trace, translate
 
 
 class NativeIommuCommand(unittest.TestCase):
+    def test_bosc_compiled_dt_routes(self):
+        from common import SOURCE
+        dts = SOURCE / 'arch/riscv/boot/dts/bosc'
+        for route, suffix in [('imsi-rx', '')]:
+            with self.subTest(route=route), tempfile.TemporaryDirectory() as tmp:
+                dtb = Path(tmp) / 'board.dtb'
+                source = subprocess.check_output(['cpp', '-nostdinc', '-undef', '-D__DTS__',
+                    '-x', 'assembler-with-cpp', '-I', str(SOURCE / 'scripts/dtc/include-prefixes'),
+                    str(dts / ('kmh-bosc-soc-1die16c-pcie-iommu' + suffix + '.dts'))])
+                subprocess.run(['dtc', '-I', 'dts', '-O', 'dtb', '-o', str(dtb)],
+                               input=source, capture_output=True, check=True)
+                def prop(node, name):
+                    return subprocess.run(['fdtget', '-t', 'x', str(dtb), node, name],
+                                          capture_output=True, text=True)
+                targets = []
+                for port in range(3):
+                    node = f'/soc/pci@{0x4f00000000 + port * 0x800000:x}'
+                    iommu = f'/soc/iommu@{0x4f80200000 + port * 0x10000:x}'
+                    mapping = [int(x, 16) for x in prop(node, 'iommu-map').stdout.split()]
+                    self.assertEqual(mapping, [0, int(prop(iommu, 'phandle').stdout, 16), 0, 65536])
+                    targets.append(mapping[1])
+                    self.assertEqual(prop(node, 'snps,imsi-rx-forward').returncode == 0,
+                                     route == 'imsi-rx')
+                    self.assertEqual(prop(node, 'msi-parent').returncode == 0, route == 'imsic')
+                self.assertEqual(len(set(targets)), 3)
+
     def test_bosc_bypass_disabled_before_nvme_probe(self):
         from common import HERE, read_json
         from runner import command

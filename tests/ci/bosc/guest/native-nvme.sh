@@ -26,7 +26,9 @@ for p in /sys/class/nvme/nvme*; do
     case "$CI_MACHINE:$segment" in
         kmh:0000) [[ "$controller" == *311f0000* ]];;
         kmh:0001) [[ "$controller" == *311f1000* ]];;
-        bosc:*) [[ "$controller" == *4f80200000* ]];;
+        bosc:000[0-2])
+            expected=$(printf '%x' "$((0x4f80200000 + 16#$segment * 0x10000))")
+            [[ "$controller" == "riscv-iommu@$expected.iommu" ]];;
         *) exit 1;;
     esac
     grep -q msi "$p/device/msi_irqs/"*

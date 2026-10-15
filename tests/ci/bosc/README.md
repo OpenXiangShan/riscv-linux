@@ -213,7 +213,7 @@ tested in the outer Linux instance:
 | --- | --- |
 | kmh-v2-4core-genirq | Host/guest genirq and two-VM deferred notification |
 | kmh-v2-4core-pcie-iommu | KMH NVMe on one/two PCIe roots through native IOMMU |
-| kmh-bosc-soc-1die16c-pcie-iommu | BOSC NVMe on one/three PCIe roots through native IOMMU |
+| kmh-bosc-soc-1die16c-pcie-iommu | BOSC NVMe on one/three PCIe roots through independent native IOMMUs, with forwarded iMSI-RX |
 | kmh-v2-1core-genirq-iommu | Assigned genirq with IMSIC DMA MAP/UNMAP |
 
 BOSC native NVMe cases (`bosc-nvme-1`, `bosc-nvme-3`) and
@@ -223,6 +223,11 @@ NVMe driver first probes; a workload script runs too late. The machine
 option sets each wrapper's reset value to 0, while its MMIO bit0 remains
 writable at runtime. These cases leave the DID mapper disabled and use the
 original PCI requester ID. KMH and virtio-iommu cases do not use this option.
+
+Each BOSC RC maps RID directly to its own IOMMU at 0x4f80200000 + port*0x10000.
+Native NVMe cases set `snps,imsi-rx-forward`, so the DWC MSI allocator maps the
+landing page through the endpoint DMA domain. The kernel and current modules
+are built together with `CONFIG_IRQ_MSI_IOMMU=y`.
 
 Genirq runs range/same/random on both host and guest. The deferred test starts
 two single-vCPU VMs with delay_ms=100, gets real vCPU TIDs from QMP and pins both

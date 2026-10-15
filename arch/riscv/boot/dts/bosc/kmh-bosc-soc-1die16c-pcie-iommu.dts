@@ -11,13 +11,32 @@
 			interrupts = <36 1>, <37 1>, <38 1>, <39 1>;
 			msi-parent = <&imsics_s>;
 		};
+
+		iommu1: iommu@4f80210000 {
+			compatible = "riscv,iommu";
+			reg = <0x4f 0x80210000 0 0x1000>;
+			#iommu-cells = <1>;
+			interrupt-parent = <&aplic_s_die0>;
+			interrupts = <41 1>, <42 1>, <43 1>, <44 1>;
+			msi-parent = <&imsics_s>;
+		};
+
+		iommu2: iommu@4f80220000 {
+			compatible = "riscv,iommu";
+			reg = <0x4f 0x80220000 0 0x1000>;
+			#iommu-cells = <1>;
+			interrupt-parent = <&aplic_s_die0>;
+			interrupts = <45 1>, <46 1>, <47 1>, <48 1>;
+			msi-parent = <&imsics_s>;
+		};
 	};
 };
 
 &{/soc/pci@4f00000000} {
 	status = "okay";
-	/* Use the DWC integrated MSI receiver and per-root requester IDs. */
+	/* Monitor and forward MSI writes through this root's IOMMU. */
 	/delete-property/ msi-parent;
+	snps,imsi-rx-forward;
 	/* RC inbound window to the downstream IOMMU, with no address offset. */
 	dma-ranges = <0x02000000 0 0x80000000 0 0x80000000 0 0x80000000>;
 	reg = <0x4f 0x0 0 0x400000>,
@@ -29,26 +48,28 @@
 
 &{/soc/pci@4f00800000} {
 	status = "okay";
-	/* Use the DWC integrated MSI receiver and per-root requester IDs. */
+	/* Monitor and forward MSI writes through this root's IOMMU. */
 	/delete-property/ msi-parent;
+	snps,imsi-rx-forward;
 	/* RC inbound window to the downstream IOMMU, with no address offset. */
 	dma-ranges = <0x02000000 0 0x80000000 0 0x80000000 0 0x80000000>;
 	reg = <0x4f 0x800000 0 0x400000>,
 	      <0x49 0 0 0x10000000>;
 	ranges = <0x02000000 0 0x54000000 0x4e0 0 0 0x02000000>,
 	         <0x03000000 1 0 0x4e0 0x02000000 0 0x02000000>;
-	iommu-map = <0 &iommu0 0x10000 0x10000>;
+	iommu-map = <0 &iommu1 0x0 0x10000>;
 };
 
 &{/soc/pci@4f01000000} {
 	status = "okay";
-	/* Use the DWC integrated MSI receiver and per-root requester IDs. */
+	/* Monitor and forward MSI writes through this root's IOMMU. */
 	/delete-property/ msi-parent;
+	snps,imsi-rx-forward;
 	/* RC inbound window to the downstream IOMMU, with no address offset. */
 	dma-ranges = <0x02000000 0 0x80000000 0 0x80000000 0 0x80000000>;
 	reg = <0x4f 0x1000000 0 0x400000>,
 	      <0x4a 0 0 0x10000000>;
 	ranges = <0x02000000 0 0x58000000 0x4f0 0 0 0x02000000>,
 	         <0x03000000 1 0 0x4f0 0x02000000 0 0x02000000>;
-	iommu-map = <0 &iommu0 0x20000 0x10000>;
+	iommu-map = <0 &iommu2 0x0 0x10000>;
 };
