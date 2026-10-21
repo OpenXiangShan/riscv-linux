@@ -19,6 +19,18 @@ from checks import FATAL, ProtocolError, clean, protocol_text, results, boot_han
 from live_log import JobConsole, LogFollower
 
 
+def nvme_buses(case):
+    if "nvme_roots" in case and "nvme_buses" in case:
+        raise ValueError("nvme_roots and nvme_buses are mutually exclusive")
+    if "nvme_buses" in case:
+        return case["nvme_buses"]
+    if case.get("nvme_roots"):
+        if case["machine"] == "bosc":
+            return [f"pcie-d0-p{i}" for i in range(case["nvme_roots"])]
+        return ["dw-pcie" + ("1" if i else "") for i in range(case["nvme_roots"])]
+    return []
+
+
 def workload(work, directory, case, rootfs, assets=None):
     if case.get('autotest'):
         from autotest import workload as autotest_workload
@@ -45,7 +57,11 @@ def workload(work, directory, case, rootfs, assets=None):
     env = {'CI_NONCE': nonce, 'CI_CASE': case['id'], 'CI_KERNEL': release,
            'CI_ONLINE': '0' if case['cpus'] == 1 else f'0-{case["cpus"]-1}',
            'CI_TIMEBASE': '00c65d40' if case['machine'] == 'bosc' else '000f4240',
-           'CI_MACHINE': case['machine'], 'CI_NVME_ROOTS': str(case.get('nvme_roots', 0)),
+           'CI_MACHINE': case['machine'], 'CI_NVME_ROOTS': str(len(nvme_buses(case))),
+           'CI_NUMA_NODES': str(case.get('numa_nodes', 0)),
+           'CI_NUMA_CPU_LISTS': '|'.join(case.get('numa_cpu_lists', [])),
+           'CI_PCIE_BUSES': ' '.join(case.get('nvme_buses', [])),
+           'CI_PCIE_MSI': case.get('pcie_msi', ''),
            'CI_TESTS': ' '.join(case['tests']),
            'CI_SKIP_TESTS': ' '.join(case.get('allowed_skips', {})),
            'CI_CAPABILITY_SKIPS': ' '.join(case.get('capability_skips', {})),
@@ -70,10 +86,16 @@ def workload(work, directory, case, rootfs, assets=None):
 def command(work, directory, case, rootfs):
     bundle = work / 'bundle'
     bosc = case['machine'] == 'bosc'
-    machine = 'kmh-bosc-soc,soc-mode=single,boot-source=ddr,core-mask=' + ('0x1' if case['cpus'] == 1 else '0xffff') if bosc else 'xiangshan-kunminghu'
-    machine += ',generated-dtb=off'
-    if case.get('autotest'):
-        machine += ',autotest-dtb=off'
+    soc_mode = case.get('soc_mode', 'single')
+    if bosc:
+        core_mask = case.get('core_mask', '0x1' if case['cpus'] == 1 else '0xffff')
+        machine = (f'kmh-bosc-soc,soc-mode={soc_mode},boot-source=ddr,'
+                   f'core-mask={core_mask}')
+        if soc_mode == 'multi':
+            machine += ',die-mask=' + case['die_mask']
+    else:
+        machine = 'xiangshan-kunminghu'
+    machine += ',generated-dtb=off,autotest-dtb=off'
     disks = []
     if case.get('devices'):
         machine += ',my-virtio-devices=' + case['devices'].replace(',', ',,')
@@ -85,21 +107,35 @@ def command(work, directory, case, rootfs):
         disk = directory / 'blk.ext4'
         run_logged(['mke2fs', '-q', '-t', 'ext4', '-F', disk, '64M'], directory / 'blk-mkfs.log')
         machine += ',my-virtio-blk-image=' + str(disk)
-    if case.get('nvme_roots'):
-        machine += ',dw-pcie=on,iommu-sys=on'
+    buses = nvme_buses(case)
+    if buses:
+        native_iommu = bool(case.get('nvme_roots'))
+        iommu_sys = case.get('iommu_sys', native_iommu)
+        if (bosc and soc_mode == 'multi' and not iommu_sys and
+                int(case['die_mask'], 0).bit_count() > 1 and
+                case.get('pcie_msi') != 'imsi-rx'):
+            raise ValueError('multi-die PCIe bypass requires iMSI-RX: AXI strips IMSIC die-ID bits')
+        machine += ',dw-pcie=on,iommu-sys=' + ('on' if iommu_sys else 'off')
         if bosc:
-            # The built-in NVMe driver probes before workload scripts run.
-            machine += ',iommu-bypass=off'
-        for i in range(case['nvme_roots']):
+            bypass = case.get('iommu_bypass', not native_iommu)
+            machine += ',iommu-bypass=' + ('on' if bypass else 'off')
+        for i, bus in enumerate(buses):
             disk = directory / f'nvme{i}.raw'
             with disk.open('wb') as stream:
                 stream.truncate(64 * 1024 * 1024)
-            bus = f'pcie-d0-p{i}' if bosc else 'dw-pcie' + ('1' if i else '')
             disks += ['-drive', f'file={disk},if=none,id=nvme{i},format=raw,cache=none',
                       '-device', f'nvme,drive=nvme{i},bus={bus},addr=0,serial=LINUXCI{i}']
+    elif bosc:
+        machine += ',dw-pcie=off,iommu-sys=off'
+    if bosc and soc_mode == 'multi':
+        memory = case.get('memory', '64G')
+        qemu_smp = '64,maxcpus=68'
+    else:
+        memory = case.get('memory', '16G')
+        qemu_smp = '16,maxcpus=17' if bosc else str(case['cpus'])
     args = [str(bundle / 'qemu-system-riscv64'), '-L', str(bundle / 'share/qemu'),
-            '-M', machine, '-accel', 'tcg', '-m', '16G', '-smp',
-            '16,maxcpus=17' if bosc else str(case['cpus']), '-no-reboot',
+            '-M', machine, '-accel', 'tcg', '-m', memory, '-smp',
+            qemu_smp, '-no-reboot',
             '-bios', str(bundle / 'firmware' / case['dt'] / 'fw_jump.bin')]
     if case.get('inner') == 'vfio-nvme-s2':
         events = directory / 'iommu-events'
@@ -107,7 +143,7 @@ def command(work, directory, case, rootfs):
         args += ['-trace', f'events={events},file={directory}/iommu.log']
     for path, addr in [(bundle / 'host/Image', 0x80400000), (rootfs, 0x3c0000000),
                        (directory / 'workload.ext4', 0x3e0000000), (directory / 'trigger.info', 0x90000000)]:
-        args += ['-device', f'loader,file={path},addr={addr:#x}']
+        args += ['-device', f'loader,file={path},addr={addr:#x},force-raw=on']
     return args + disks
 
 

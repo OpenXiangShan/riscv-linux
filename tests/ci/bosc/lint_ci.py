@@ -22,6 +22,29 @@ def lint():
         assert set(case.get('allowed_skips', {})) <= set(case['tests'])
         assert set(case.get('capability_skips', {})) <= set(case['tests'])
         assert all(reason and '\n' not in reason for reason in case.get('capability_skips', {}).values())
+        if case['machine'] == 'bosc':
+            assert case.get('soc_mode', 'single') in ('single', 'multi')
+            nodes = case.get('numa_nodes', 0)
+            assert nodes in (0, 1, 2, 4)
+            if 'numa-topology' in case['tests']:
+                assert case.get('soc_mode') == 'multi' and nodes > 0
+                assert len(case.get('numa_cpu_lists', [])) == nodes
+            if 'single-die-topology' in case['tests']:
+                assert case.get('soc_mode', 'single') == 'single' and nodes == 0
+                assert 'numa_cpu_lists' not in case
+            if case.get('soc_mode') == 'multi':
+                assert re.fullmatch(r'0x[1-9a-f]+', case.get('die_mask', ''))
+                assert case.get('core_mask')
+            assert not (case.get('nvme_roots') and case.get('nvme_buses'))
+            for bus in case.get('nvme_buses', []):
+                assert re.fullmatch(r'pcie-d[0-3]-p[0-2]', bus)
+            assert len(set(case.get('nvme_buses', []))) == len(case.get('nvme_buses', []))
+            assert ('pcie-nvme' in case['tests']) == bool(case.get('nvme_buses'))
+            if 'pcie-nvme' in case['tests']:
+                assert case.get('pcie_msi') in ('imsic', 'imsi-rx')
+                assert case.get('iommu_sys') is False and case.get('iommu_bypass') is True
+                if case.get('soc_mode') == 'multi' and int(case['die_mask'], 0).bit_count() > 1:
+                    assert case['pcie_msi'] == 'imsi-rx', 'multi-die AXI strips the IMSIC die ID'
         if case.get('inner'):
             assert case['tier'] == 'full'
     for name in ('images.lock.json', 'dependencies.lock.json'):
@@ -32,6 +55,7 @@ def lint():
         ast.parse(path.read_text(), filename=str(path))
     scripts = sorted((HERE / 'guest').glob('*.sh'))
     for path in scripts:
+        assert path.read_text().startswith('#!/'), f'empty or invalid guest script: {path}'
         subprocess.run(['bash', '-n', str(path)], check=True)
     assert 'generated-dtb=off' in (HERE / 'runner.py').read_text()
     assert not re.search(r'generated-dtb=(?:on|true)', (HERE / 'runner.py').read_text())

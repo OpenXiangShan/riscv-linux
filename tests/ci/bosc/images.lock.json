@@ -7,6 +7,24 @@
       "size": 536870912,
       "sha256": "4b0ddf5b06eb26369f5c2df1f87c63d94fb47d249e9c99d7d0291cf80a720ee5"
     },
+    "bosc-litmus-workload": {
+      "path": "st-release-v0.9.99/testimages/testdata-misc.ext4",
+      "jf_path": "hejian-workspace/guoyaxing/linux-ci/bosc/five-stage/20261021/testdata-misc.ext4",
+      "size": 890499072,
+      "sha256": "8e4b3d5b2a7f0badf00075d5d82efc0af2f49084c15cd789131ba4b543ea96aa"
+    },
+    "bosc-litmus-16-trigger": {
+      "path": "st-release-v0.9.99/trigger.info/trigger.info.linux_litmus_16core",
+      "jf_path": "hejian-workspace/guoyaxing/linux-ci/bosc/five-stage/20261021/trigger.info.linux_litmus_16core",
+      "size": 285,
+      "sha256": "05f3da789585fa1ec27ce9064db859f6fb5f71d341ee8ee9c64849f604a15461"
+    },
+    "bosc-litmus-32-trigger": {
+      "path": "st-release-v0.9.99/trigger.info/trigger.info.linux_litmus_32core",
+      "jf_path": "hejian-workspace/guoyaxing/linux-ci/bosc/five-stage/20261021/trigger.info.linux_litmus_32core",
+      "size": 443,
+      "sha256": "608dcfdbdb4257738a9671df81db141b0db6e4da556d0389ef6b3acb75e0aee9"
+    },
     "ltp": {
       "path": "ltp/ltp-20260529_g3a64d78-2.noarch.rpm",
       "jf_path": "xs-sw-rpm/openEuler-24.03-LTS-SP3/noarch/ltp-20260529_g3a64d78-2.noarch.rpm",

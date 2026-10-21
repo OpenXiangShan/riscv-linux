@@ -36,7 +36,7 @@ def results(text, nonce, case):
     text = clean(text)
     if FATAL.search(text):
         raise ValueError('fatal kernel/QEMU output: ' + FATAL.search(text)[0])
-    if case.get('nvme_roots') and NATIVE_IOMMU_FATAL.search(text):
+    if (case.get('nvme_roots') or case.get('nvme_buses')) and NATIVE_IOMMU_FATAL.search(text):
         raise ValueError('native IOMMU/NVMe error: ' + NATIVE_IOMMU_FATAL.search(text)[0])
     text = protocol_text(text)
     begin = f'CI_BEGIN {nonce} {case["id"]}'
@@ -101,6 +101,40 @@ def results(text, nonce, case):
             raise ValueError('missing nonidentity IOMMU MAP evidence')
         if not re.search(r'\bunmap:.*unmapped_size=[1-9][0-9]*', body):
             raise ValueError('missing IOMMU UNMAP evidence')
+    if 'numa-topology' in case['tests']:
+        nodes = case['numa_nodes']
+        online = '0' if nodes == 1 else f'0-{nodes-1}'
+        marker = f'NUMA_ONLINE={online} CPUs={"|".join(case["numa_cpu_lists"])}'
+        if body.splitlines().count(marker) != 1:
+            raise ValueError('missing NUMA topology evidence')
+    if 'single-die-topology' in case['tests']:
+        online = '0' if case['cpus'] == 1 else f'0-{case["cpus"]-1}'
+        marker = f'SINGLE_DIE_DT numa=absent distance_map=absent CPUs={online}'
+        if body.splitlines().count(marker) != 1:
+            raise ValueError('missing single-die DT topology evidence')
+    if 'pcie-nvme' in case['tests']:
+        buses = case.get('nvme_buses', [])
+        proofs = re.findall(
+            r'^PCIE_NVME LINUXCI(\d+) bus=(pcie-d([0-3])-p([0-2])) '
+            r'bdf=([0-9a-f]{4}:01:00\.0) numa=(-1|[0-3]) '
+            r'route=(imsic|imsi-rx) bytes=(\d+) sha256=([0-9a-f]{64}) '
+            r'read_sha256=([0-9a-f]{64}) irq_before=(\d+) irq_after=(\d+)$', body, re.M)
+        if len(proofs) != len(buses):
+            raise ValueError('missing PCIe NVMe evidence')
+        seen = set()
+        for serial, bus, die, port, bdf, node, route, size, digest, read_digest, before, after in proofs:
+            index = int(serial)
+            if (index >= len(buses) or index in seen or buses[index] != bus or
+                    bdf != f'{int(die)*3+int(port):04x}:01:00.0' or
+                    route != case['pcie_msi'] or size != '1048576' or
+                    digest != read_digest or int(after) <= int(before)):
+                raise ValueError('invalid PCIe NVMe DMA/MSI evidence')
+            if case.get('numa_nodes', 0):
+                if int(node) != int(die):
+                    raise ValueError('wrong PCIe NUMA node')
+            elif node not in ('-1', '0'):
+                raise ValueError('unexpected single-die PCIe NUMA node')
+            seen.add(index)
     return rows
 
 

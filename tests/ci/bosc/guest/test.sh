@@ -89,6 +89,9 @@ genirq-*)
         --targets 4 --pattern "$pattern" --repeat "$repeat" "${extra[@]}" \
         --timeout-ms 5000 --mode coverage --marker GENIRQ
     ;;
+single-die-topology) exec bash /opt/single-die-topology.sh ;;
+numa-topology) exec bash /opt/numa-topology.sh ;;
+pcie-nvme) exec bash /opt/pcie-nvme.sh ;;
 native-nvme) exec bash /opt/native-nvme.sh ;;
 virtio-iommu-s1) exec bash /opt/virtio-iommu.sh ;;
 inner-deferred) exec python3 /opt/two-vm.py "$CI_NONCE" ;;

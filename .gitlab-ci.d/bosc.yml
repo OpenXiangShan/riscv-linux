@@ -113,6 +113,11 @@ test:autotest:
   variables:
     LINUX_CI_GROUP: autotest
 
+test:pcie:
+  extends: .test
+  variables:
+    LINUX_CI_GROUP: pcie
+
 report:
   stage: report
   when: always
@@ -128,6 +133,7 @@ report:
     - "test:virtio-iommu"
     - "test:native-iommu"
     - "test:autotest"
+    - "test:pcie"
   script:
     - python3 tests/ci/bosc/ci.py report --work-dir "$LINUX_CI_WORK"
   artifacts:

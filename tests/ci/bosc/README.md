@@ -20,14 +20,37 @@ FW_JUMP_FDT_OFFSET=0x200000 and FW_JUMP_OFFSET=0x400000 match the OpenSBI
 build recipe. The firmware builder verifies the embedded DTB byte-for-byte.
 The trigger supplies only the task address; it does not override hardware
 properties or board bootargs. Original KMH 1/16-core and BOSC 1/16-core board
-DTBs are mandatory baselines. KMH uses 1 MHz; BOSC uses 13 MHz. Both use -m16G;
-the original DT ordinary RAM range is 13 GiB, with separate PMEM reservations.
-BOSC Linux coverage currently uses soc-mode=single, boot-source=ddr.
+DTBs are mandatory baselines. KMH uses 1 MHz; BOSC uses 13 MHz. Single-die
+BOSC cases use -m16G. Multi-die DDR cases use soc-mode=multi with die/core
+masks and -m64G; the ordinary die0 RAM range remains 13 GiB, with separate
+PMEM reservations.
+
+The BOSC profile matrix also covers the true single-die 16-core autotest DTB,
+single-RC IMSIC and iMSI-RX profiles, the two-die 32-core NUMA profile, and the
+two-die/two-RC iMSI-RX profile. A separate one-die case retains
+multi-die addressing and NUMA. PCIe cases attach one NVMe device per selected
+root without native IOMMU and set iommu-sys=off,iommu-bypass=on. They verify
+the exact endpoint BDF/root placement, live NVMe state, MSI route and IRQ
+growth, and 1 MiB direct write/read data equality. Multi-die cases verify NUMA node CPU lists and
+the 64-hart, 64-GiB QEMU shape.
+
+Repository DTs based on `kmh-bosc-soc-singledie.dtsi` describe UMA: CPUs,
+memory and peripherals have no `numa-node-id`, and there is no distance map.
+The `single-die-topology` check verifies this in the booted DT. A kernel built
+with `CONFIG_NUMA=y` can still expose a fallback node0 for UMA, so that sysfs
+node alone does not establish a NUMA DT. Profiles based on
+`kmh-bosc-soc-multidie.dtsi` retain NUMA, even with only one die enabled.
+Their PCI roots must report the expected die's NUMA node; UMA roots may report
+node0 or NUMA_NO_NODE (-1), without a DT NUMA property.
 
 完整测试清单、逐项 PASS/SKIP 条件、2026-10-03 收敛后的全量结果和实际 QEMU 命令，
 见 [TEST-MATRIX.md](TEST-MATRIX.md)。
+Recent BOSC coverage and remaining gaps are tracked in
+[BOSC-COVERAGE.md](BOSC-COVERAGE.md), with static checks, runtime cases and
+hardware-only claims distinguished explicitly.
 
-Full coverage also has a KMH-only `autotest` job. `kmh-autotest-host` runs the
+The `autotest` group includes the BOSC 16-core boot profile and KMH workload
+tests. `kmh-autotest-host` runs the
 locked `trigger.info.linux_spec2006_gcc_expr` host workload and
 `kmh-autotest-guest` runs the matching `trigger.info.linux_guest_spec2006_gcc_expr`
 inner-KVM workload. Both use the repository `kmh-v2-2core.dts` with
@@ -99,8 +122,9 @@ adding these files. Configure a trusted x86-64 Shell Runner with tags x86_64,
 tcg and bosc-ci and provision CROSS_COMPILE and the read-only download/SSH
 credentials through the execution environment.
 
-One build job supplies the verified bundle to nine functional test jobs:
-boot, mm, crypto, riscv, kvm, genirq, virtio-iommu, native-iommu and autotest. Each job
+One build job supplies the verified bundle to ten functional test jobs:
+boot, mm, crypto, riscv, kvm, genirq, virtio-iommu, native-iommu, autotest
+and pcie. Each job
 runs only selected cases in its group, writes its own JUnit report and fails
 when one of those cases fails. A group with no selected cases reports
 NOT_SELECTED without starting QEMU. The final report job collects every group
@@ -115,7 +139,7 @@ includes full cases. Manual web pipelines on other branches default to MR
 coverage. NOT_SELECTED is separate from PASS.
 
 For a one-off pipeline, set LINUX_CI_ONLY in GitLab Run pipeline to a group
-name (for example boot, which runs four MR or seven full boot cases) or an
+name (for example boot, which runs four MR or eight full boot cases) or an
 exact case ID (for example kmh-boot-1). A group ignores MR impact but keeps
 the pipeline's MR/full tier; an exact case can also target a full-tier case.
 An unknown value fails the check job. Other test jobs still report
@@ -224,6 +248,38 @@ NVMe driver first probes; a workload script runs too late. The machine
 option sets each wrapper's reset value to 0, while its MMIO bit0 remains
 writable at runtime. These cases leave the DID mapper disabled and use the
 original PCI requester ID. KMH and virtio-iommu cases do not use this option.
+
+The non-IOMMU BOSC PCIe cases (`bosc-pcie-1-imsic`,
+`bosc-pcie-1-imsi-rx`, `bosc-pcie-die1-imsic`, and `bosc-pcie-2die-2`)
+deliberately use the bypass
+path. They validate both endpoint MSI choices and the multi-RC bus topology
+without claiming IOMMU translation or DID-mapper coverage.
+
+Direct endpoint IMSIC MSI is not a supported multi-die bypass case. Its
+target die is encoded in bits [46:44], which the RC's 44-bit AXI DMA path
+strips. The local-address write can therefore reach the requester's IMSIC
+instead of the CPU selected by Linux. Multi-die bypass cases must select
+iMSI-RX. Selecting only die0 in the multi-die model remains a valid local
+IMSIC comparison. Do not infer hardware support from a QEMU-only exception
+that retains encoded IMSIC addresses.
+
+The fixed five-stage litmus inputs are immutable JF assets:
+`hejian-workspace/guoyaxing/linux-ci/bosc/five-stage/20261021/` contains
+`testdata-misc.ext4`, `trigger.info.linux_litmus_16core`, and
+`trigger.info.linux_litmus_32core`. Their locked size and SHA256 prevent a
+stale or differently named object from being substituted. The ordinary CI
+profile cases build a private workload and trigger so nonce-bound assertions
+remain deterministic; the locked litmus images are retained for reproducing
+the hardware/autotest scenario without depending on a mutable `latest` path.
+
+At the 2026-10-21 validation, OpenSBI/QEMU/Linux/Image/module/fw_jump builds
+from the harness succeeded with QEMU `devel=e53ae7f5d29f`. That QEMU revision
+stopped producing guest console output after mounting `pmem0` and `pmem1`.
+The same generated Image, DTB, workload, trigger, and firmware passed all seven
+profile cases with the current local QEMU containing the later kmh-bosc-soc
+machine and IRQ fixes. The QEMU `devel` branch must include those fixes before
+the GitLab pipeline can report PASS for these cases; the Linux CI changes do
+not substitute a local QEMU binary automatically.
 
 Each BOSC RC maps RID directly to its own IOMMU at 0x4f80200000 + port*0x10000.
 Native NVMe cases set `snps,imsi-rx-forward`, so the DWC MSI allocator maps the

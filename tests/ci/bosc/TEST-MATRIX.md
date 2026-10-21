@@ -1,6 +1,7 @@
 # BOSC Linux CI 全量测试目录与回归记录
 
-当前清单已扩展为 **32 个 case、121 个计划子测试执行项**。
+当前清单已扩展为 **38 个 case、145 个计划子测试执行项**。
+近期 BOSC 场景的静态检查、运行测试及剩余缺口见 [BOSC-COVERAGE.md](BOSC-COVERAGE.md)。
 新增 `kmh-vfio-nvme-s2`、`bosc-vfio-nvme-s2` 的覆盖点、正式 PASS 结果、
 原生 IOMMU MSI 更新修复及完整启动命令见 [VFIO-NVME-S2.md](VFIO-NVME-S2.md)。
 新增两项及 8 个相关用例的最终结果均为 PASS，分别保留运行 ID。
@@ -45,10 +46,10 @@ TCG/inner-KVM 环境的实测耗时约 3 分钟（host）和 6 分钟（guest）
 - 外层五段式加载：OpenSBI BIOS `0x80000000`；Image `0x80400000`；
   rootfs `0x3c0000000`；workload `0x3e0000000`；trigger `0x90000000`。
   固件的 `FW_JUMP_FDT_OFFSET=0x200000`、`FW_JUMP_OFFSET=0x400000`。
-- 所有外层 QEMU `-m 16G`，仓库 DTB 描述的普通 RAM 为 13 GiB，另含 PMEM 保留区。
-  BOSC 的 `-smp 16,maxcpus=17` 配合 `core-mask=0x1/0xffff` 选择 1/16 个 Linux 核；
-  表格的核数是预期 online CPU 数，具体参数以逐项命令为准。
-  BOSC 是 single-die DDR 启动，不包含 MCU/multi-die/RTL/FPGA/ACPI 测试。
+- BOSC single 模式使用 `-smp 16,maxcpus=17 -m16G`，multi 模式使用
+  `-smp 64,maxcpus=68 -m64G`；仓库 DTB 的普通 die0 RAM 仍为 13 GiB，
+  另含 PMEM 保留区。表格的核数是预期 online CPU 数，具体参数以逐项命令为准。
+  MCU/RTL/FPGA/ACPI 测试仍不在此 Linux CI 范围内。
 
 ## 统一 PASS / FAIL 判定
 
@@ -194,6 +195,12 @@ cleanup 和功能证据在 `results/<case>/`；本轮执行脚本快照及 Linux
 | [kmh-boot-8](#kmh-boot-8) | kmh / 8 | `kmh-v2-8core.dtb` | 仅公共两项 | full / 600 / 900 | PASS |
 | [bosc-boot-1](#bosc-boot-1) | bosc / 1 | `kmh-bosc-soc-1die1c.dtb` | 仅公共两项 | mr / 600 / 240 | PASS |
 | [bosc-boot-16](#bosc-boot-16) | bosc / 16 | `kmh-bosc-soc-1die16c.dtb` | 仅公共两项 | mr / 600 / 240 | PASS |
+| `bosc-autotest-16` | bosc / 16 | `kmh-bosc-soc-1die16c-autotest.dtb` | `single-die-topology` | full / 900 / 240 | LOCAL PASS |
+| `bosc-boot-2die32` | bosc / 32 | `kmh-bosc-soc-2die32c.dtb` | `numa-topology` | full / 900 / 240 | LOCAL PASS |
+| `bosc-pcie-1-imsic` | bosc / 1 | `kmh-bosc-soc-1die1c-pcie.dtb` | `single-die-topology`, `pcie-nvme` | mr / 900 / 240 | LOCAL PASS |
+| `bosc-pcie-1-imsi-rx` | bosc / 1 | `kmh-bosc-soc-1die1c-pcie-imsi-rx.dtb` | `single-die-topology`, `pcie-nvme` | mr / 900 / 240 | LOCAL PASS |
+| `bosc-pcie-2die-2` | bosc / 2 | `kmh-bosc-soc-2die2c-pcie-die1-die2-imsi-rx.dtb` | `numa-topology`, `pcie-nvme` | mr / 1800 / 240 | LOCAL PASS |
+| `bosc-pcie-die1-imsic` | bosc / 1 | `kmh-bosc-soc-1die1c-pcie-die1.dtb` | multi 模式单 die NUMA、iATU、`pcie-nvme` | full / 900 / 900 | 待本轮验证 |
 | [kmh-mm-short](#kmh-mm-short) | kmh / 4 | `kmh-v2-4core.dtb` | `mm-map-fixed`, `mm-madv-populate`, `mm-mremap`, `mm-prctl-thp` | mr / 900 / 240 | PASS |
 | [kmh-crypto](#kmh-crypto) | kmh / 4 | `kmh-v2-4core.dtb` | `crypto-afalg` | mr / 900 / 240 | PASS |
 | [kmh-riscv](#kmh-riscv) | kmh / 4 | `kmh-v2-4core.dtb` | `riscv-hwprobe`, `riscv-cbo`, `riscv-which-cpus`, `riscv-zicbop` | mr / 900 / 240 | PASS |
@@ -257,6 +264,9 @@ Mapper 保持关闭，DID 使用原 PCI requester ID。下文记录的历史实�
 | `genirq-random` | 外层 genirq 固定种子的随机目标 | targets=4、pattern=random、repeat=64、seed=7，coverage 模式 5 秒设备超时；返回 0。 coverage 判定为预期命中目标 actual&gt;=1、未命中目标 actual=0，非 strict 逐次计数。 |
 | `virtio-iommu-s1` | Virtio IOMMU 单阶段非恒等映射、块 I/O 与 MAP/UNMAP | virtio0 绑定 virtio_iommu，块端点有 DMA/DMA-FQ IOMMU group；1 MiB 随机数据 direct write/read 跨卸载重挂后 SHA256 一致；串口 trace 存在 IOVA != PA 的 MAP 和非零 UNMAP；外层块镜像 e2fsck -fn 成功。 |
 | `native-nvme` | 原生 RISC-V IOMMU、DWC PCIe 单/多 RC、NVMe DMA/MSI | 控制器数量等于 nvme_roots；serial=LINUXCI&lt;i&gt;，BDF segment=i，state=live，driver=nvme；每端点连到预期 IOMMU，group 为 DMA/DMA-FQ，使用 MSI；1 MiB direct I/O SHA256 一致且队列 IRQ 增长。BOSC 还检查三个 RC 的 DT dma-ranges 和 inbound iATU。 |
+| `pcie-nvme` | 非 IOMMU 的 BOSC DWC PCIe 与 NVMe | 控制器数量、serial、BDF/RC 与 `nvme_buses` 一一对应；state=live，driver=nvme；multidie root NUMA 归属正确，UMA root 允许 -1/0 且无 DT NUMA 属性；DT 与实际 MSI irqchip 匹配 IMSIC/iMSI-RX；1 MiB direct 读写摘要相同且非 admin IRQ 增长；拒绝 NVMe timeout/fault。 |
+| `single-die-topology` | singledie DTSI 的 UMA 描述 | 实际启动 DT 不含任何 `numa-node-id` 或 distance-map，CPU online 精确匹配；即便 NUMA 内核回退到 node0，也不能将其当成 DT 声明的 NUMA。 |
+| `numa-topology` | multidie DTSI 的 NUMA 拓扑 | 包括仅启用一个 die 的 multi 模式；node online 集合、每 node 非空 MemTotal 与预期 CPU list 完全匹配；双 die 不把 die1 RAM/CPU 压缩进 node0。 |
 | `inner-direct` | 普通 KVM Linux 启动、PCI block/virtiofs、THP workload 与正常关机 | 满足内层公共检查；64 MiB THP workload 数据正确且 AnonHugePages &gt;= 2048 KiB；INNER_RESULT &lt;nonce&gt; direct 0 唯一，QEMU 退出码 0，poweroff -f 正常完成。 |
 | `inner-mmode` | KVM 软件 M-mode 中运行新 OpenSBI fw_jump 并引导 Linux | 先在实际 KVM M-mode VM 运行 mmode_test --probe-imsic，探测 MISELECT/MIREG。仅恰好一次对应 CSR 的非法指令异常可返回 4，且 CI_SKIP 的 nonce、test ID、固定原因完全匹配才记 SKIP。探测成功则执行完整 OpenSBI/Linux/THP/关机检查；其他错误、超时、OpenSBI trap 均 FAIL。 |
 | `inner-nested` | outer TCG → L1 KVM host Linux → L2 KVM guest Linux | L1 带 kvm-nested=on、AIA hwaccel、/dev/kvm 可用，L2 明确 AIA emul 且 accel=kvm；两层通过公共检查，L2 完成 THP 数据检查；两个 INNER_RESULT 分别为 &lt;nonce&gt;-l2 direct 0 与 &lt;nonce&gt; nested 0，两个 QEMU 均正常退出。 |

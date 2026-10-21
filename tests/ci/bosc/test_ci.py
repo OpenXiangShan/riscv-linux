@@ -21,6 +21,25 @@ from guest.native_iommu import check_lifecycle, check_trace, translate
 
 
 class NativeIommuCommand(unittest.TestCase):
+    def compile_dt(self, source, tmp):
+        from common import SOURCE, HERE
+        tmp = Path(getattr(tmp, 'name', tmp))
+        dtb = Path(tmp) / 'board.dtb'
+        pre = subprocess.check_output(['cpp', '-nostdinc', '-undef', '-D__DTS__',
+            '-x', 'assembler-with-cpp', '-I', str(SOURCE / 'scripts/dtc/include-prefixes'),
+            '-I', str(HERE.parents[2] / 'arch/riscv/boot/dts/bosc'), str(source)])
+        subprocess.run(['dtc', '-I', 'dts', '-O', 'dtb', '-o', str(dtb)],
+                       input=pre, capture_output=True, check=True)
+        return dtb
+
+    def dt_prop(self, dtb, node, name, value_type='s'):
+        return subprocess.run(['fdtget', '-t', value_type, str(dtb), node, name],
+                              capture_output=True, text=True)
+
+    def dt_has(self, dtb, node, name):
+        output = subprocess.check_output(['fdtget', '-p', str(dtb), node], text=True)
+        return name in output.splitlines()
+
     def test_bosc_compiled_dt_routes(self):
         from common import SOURCE, HERE, read_json
         dts = SOURCE / 'arch/riscv/boot/dts/bosc'
@@ -52,7 +71,7 @@ class NativeIommuCommand(unittest.TestCase):
 
     def test_bosc_bypass_disabled_before_nvme_probe(self):
         from common import HERE, read_json
-        from runner import command
+        from runner import command, nvme_buses
 
         cases = read_json(HERE / 'cases.json')['cases']
         for case in cases:
@@ -67,13 +86,197 @@ class NativeIommuCommand(unittest.TestCase):
                 self.assertEqual('iommu-sys=on' in options, native)
                 self.assertEqual('iommu-bypass=off' in options,
                                  native and case['machine'] == 'bosc')
-                if native:
+                buses = nvme_buses(case)
+                if buses:
                     devices = [args[i + 1] for i, arg in enumerate(args) if arg == '-device']
-                    for root in range(case['nvme_roots']):
-                        bus = (f'pcie-d0-p{root}' if case['machine'] == 'bosc' else
-                               'dw-pcie' + ('1' if root else ''))
+                    for root, bus in enumerate(buses):
                         self.assertIn(f'nvme,drive=nvme{root},bus={bus},addr=0,serial=LINUXCI{root}',
                                       devices)
+                if case['machine'] == 'bosc':
+                    self.assertIn('soc-mode=' + case.get('soc_mode', 'single'), options)
+
+    def test_bosc_new_profile_contracts(self):
+        from common import SOURCE
+        dts = SOURCE / 'arch/riscv/boot/dts/bosc'
+        autotest = self.compile_dt(dts / 'kmh-bosc-soc-1die16c-autotest.dts', self.tmp)
+        self.assertNotIn('pci@', subprocess.check_output(['fdtget', '-l', str(autotest), '/soc'], text=True))
+        for node in ('/pmem@3c0000000', '/pmem@3e0000000',
+                     '/reserved-memory/my_reserved_buffer@90000000',
+                     '/reserved-memory/region@3c0000000',
+                     '/reserved-memory/region@3e0000000'):
+            self.assertEqual(self.dt_prop(autotest, node, 'status').stdout.strip(), 'okay')
+
+        imsic = self.compile_dt(dts / 'kmh-bosc-soc-1die1c-pcie.dts', self.tmp)
+        root = '/soc/pci@4f00000000'
+        interrupts = self.dt_prop(imsic, root, 'interrupts', 'x').stdout.split()
+        self.assertEqual([int(value, 16) for value in interrupts], [76, 4, 75, 4])
+        self.assertTrue(self.dt_has(imsic, root, 'msi-parent'))
+        self.assertFalse(self.dt_has(imsic, root, 'snps,imsi-rx-forward'))
+
+        imsi_rx = self.compile_dt(dts / 'kmh-bosc-soc-1die1c-pcie-imsi-rx.dts', self.tmp)
+        self.assertFalse(self.dt_has(imsi_rx, root, 'msi-parent'))
+        self.assertTrue(self.dt_has(imsi_rx, root, 'snps,imsi-rx-forward'))
+
+        multi = self.compile_dt(dts / 'kmh-bosc-soc-2die32c.dts', self.tmp)
+        self.assertEqual(self.dt_prop(multi, '/memory@880000000', 'numa-node-id', 'i').stdout.strip(), '1')
+        for die in range(2):
+            for port in range(3):
+                address = ((die + 1) << 44) | 0x4f00000000 | port * 0x800000
+                self.assertEqual(self.dt_prop(multi, f'/soc/pci@{address:x}', 'status').stdout.strip(),
+                                 'disabled')
+
+        dual = self.compile_dt(dts / 'kmh-bosc-soc-2die2c-pcie-die1-die2-imsi-rx.dts', self.tmp)
+        for root in ('/soc/pci@104f00000000', '/soc/pci@204f00000000'):
+            self.assertTrue(self.dt_has(dual, root, 'snps,imsi-rx-forward'))
+            self.assertFalse(self.dt_has(dual, root, 'msi-parent'))
+
+    def test_bosc_numa_follows_soc_description(self):
+        from common import SOURCE, catalog
+        dts = SOURCE / 'arch/riscv/boot/dts/bosc'
+        single = set()
+        multi = set()
+        for source in sorted(dts.glob('kmh-bosc-soc-*.dts')):
+            parent = source
+            while True:
+                includes = [line.split('"')[1] for line in parent.read_text().splitlines()
+                            if line.startswith('#include "kmh-bosc-soc-')]
+                self.assertEqual(len(includes), 1, source.name)
+                parent = dts / includes[0]
+                if parent.suffix == '.dtsi':
+                    break
+            if parent.name == 'kmh-bosc-soc-singledie.dtsi':
+                single.add(source.stem)
+            else:
+                self.assertEqual(parent.name, 'kmh-bosc-soc-multidie.dtsi')
+                multi.add(source.stem)
+            with self.subTest(board=source.stem):
+                dtb = self.compile_dt(source, self.tmp)
+                tree = subprocess.check_output(
+                    ['dtc', '-q', '-I', 'dtb', '-O', 'dts', str(dtb)], text=True)
+                if source.stem in single:
+                    self.assertNotIn('numa-node-id', tree)
+                    self.assertNotIn('numa-distance-map-v1', tree)
+                    self.assertNotIn('distance-map {', tree)
+                else:
+                    self.assertIn('numa-distance-map-v1', tree)
+                    self.assertEqual(self.dt_prop(dtb, '/cpus/cpu@0',
+                                                 'numa-node-id', 'i').stdout.strip(), '0')
+                    self.assertEqual(self.dt_prop(dtb, '/memory@80000000',
+                                                 'numa-node-id', 'i').stdout.strip(), '0')
+        self.assertIn('kmh-bosc-soc-1die1c-pcie-die1', multi)
+        if (dts / 'kmh-bosc-soc-1die16c-litmus.dts').exists():
+            self.assertIn('kmh-bosc-soc-1die16c-litmus', multi)
+        for case in catalog():
+            if case['dt'] in single and case['group'] != 'native-iommu':
+                self.assertIn('single-die-topology', case['tests'])
+                self.assertNotIn('numa-topology', case['tests'])
+                self.assertNotIn('numa_nodes', case)
+
+    def test_bosc_hardware_irq_and_pldm_contracts(self):
+        from common import SOURCE
+        dts = SOURCE / 'arch/riscv/boot/dts/bosc'
+        for source in sorted(dts.glob('kmh-bosc-soc-*.dts')):
+            with self.subTest(board=source.stem):
+                dtb = self.compile_dt(source, self.tmp)
+                def values(node, name):
+                    result = self.dt_prop(dtb, node, name, 'x')
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    return [int(v, 16) for v in result.stdout.split()]
+                nodes = subprocess.check_output(
+                    ['fdtget', '-l', str(dtb), '/soc'], text=True).splitlines()
+                for node in nodes:
+                    path = '/soc/' + node
+                    if node.startswith('pci@'):
+                        reg = values(path, 'reg')
+                        address = (reg[0] << 32) | reg[1]
+                        port = ((address & ((1 << 44)-1)) - 0x4f00000000) // 0x800000
+                        self.assertIn(port, (0, 1, 2))
+                        self.assertEqual(self.dt_prop(dtb, path, 'compatible').stdout.strip(),
+                                         'bosc,kmh-bosc-soc-pcie')
+                        self.assertEqual(values(path, 'interrupts'), [76+6*port, 4, 75+6*port, 4])
+                        mapping = values(path, 'interrupt-map')
+                        parent = values(path, 'interrupt-parent')[0]
+                        self.assertEqual(len(mapping) % 7, 0)
+                        self.assertGreater(len(mapping), 0)
+                        for i in range(0, len(mapping), 7):
+                            self.assertEqual(mapping[i+4:i+7], [parent, 76+6*port, 4])
+                        if self.dt_has(dtb, path, 'snps,imsi-rx-forward'):
+                            self.assertFalse(self.dt_has(dtb, path, 'msi-parent'))
+                            self.assertFalse(self.dt_has(dtb, path, 'msi-map'))
+                        else:
+                            self.assertTrue(self.dt_has(dtb, path, 'msi-parent'))
+                    elif node.startswith('serial@'):
+                        self.assertEqual(values(path, 'interrupts'), [32, 4])
+                    elif node.startswith('dma-controller@'):
+                        self.assertEqual(values(path, 'interrupts'), [40, 4])
+                    elif node.startswith('iommu@'):
+                        self.assertEqual(values(path, 'interrupts'), [70, 4])
+                for name, start, size in (('einj', 0x87000000, 0x3000),
+                                          ('erst', 0x87003000, 0x1000),
+                                          ('error-log', 0x87004000, 0x2000)):
+                    path = f'/reserved-memory/{name}@{start:x}'
+                    self.assertEqual(values(path, 'reg'), [0, start, 0, size])
+                    self.assertTrue(self.dt_has(dtb, path, 'no-map'))
+                if source.stem.endswith('-pldm'):
+                    self.assertEqual(values('/cpus', 'timebase-frequency'), [100000000])
+                    for node in nodes:
+                        if node.startswith('serial@') and self.dt_prop(
+                                dtb, '/soc/'+node, 'status').stdout.strip() == 'okay':
+                            self.assertEqual(values('/soc/'+node, 'clock-frequency'), [200000000])
+                            self.assertEqual(values('/soc/'+node, 'current-speed'), [12500000])
+                            self.assertEqual(values('/soc/'+node, 'reg-shift'), [2])
+
+    def test_bosc_autotest_defaults_disabled(self):
+        from common import SOURCE
+        dts = SOURCE / 'arch/riscv/boot/dts/bosc'
+        paths = ('/pmem@3c0000000', '/pmem@3e0000000',
+                 '/reserved-memory/my_reserved_buffer@90000000',
+                 '/reserved-memory/region@3c0000000',
+                 '/reserved-memory/region@3e0000000')
+        for mode in ('single', 'multi'):
+            with self.subTest(mode=mode):
+                src = Path(self.tmp.name) / 'base.dts'
+                src.write_text(f'/dts-v1/;\n#include "kmh-bosc-soc-{mode}die.dtsi"\n')
+                dtb = self.compile_dt(src, self.tmp)
+                for node in paths:
+                    self.assertEqual(self.dt_prop(dtb, node, 'status').stdout.strip(), 'disabled')
+                for node in paths[-2:]:
+                    self.assertTrue(self.dt_has(dtb, node, 'no-map'))
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_bosc_multi_and_pcie_layout(self):
+        from common import HERE, read_json
+        from runner import command
+
+        cases = {c['id']: c for c in read_json(HERE / 'cases.json')['cases']}
+        for case_id in ('bosc-boot-2die32', 'bosc-pcie-2die-2', 'bosc-pcie-die1-imsic'):
+            case = cases[case_id]
+            with self.subTest(case=case_id), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                directory = work / 'result'
+                directory.mkdir()
+                with patch('runner.run_logged'):
+                    args = command(work, directory, case, work / 'rootfs.ext4')
+                options = args[args.index('-M') + 1].split(',')
+                self.assertIn('soc-mode=multi', options)
+                self.assertIn('die-mask=' + case['die_mask'], options)
+                self.assertIn('core-mask=' + case['core_mask'], options)
+                self.assertEqual(args[args.index('-m') + 1], '64G')
+                self.assertEqual(args[args.index('-smp') + 1], '64,maxcpus=68')
+
+    def test_multi_die_bypass_rejects_direct_imsic(self):
+        from common import catalog
+        from runner import command
+        case = next(c.copy() for c in catalog() if c['id'] == 'bosc-pcie-2die-2')
+        case['pcie_msi'] = 'imsic'
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, 'multi-die PCIe bypass requires iMSI-RX'):
+                command(Path(tmp), Path(tmp), case, Path(tmp) / 'rootfs.ext4')
 
 
 class NativeVfioEvidence(unittest.TestCase):
@@ -221,6 +424,70 @@ class Protocol(unittest.TestCase):
                         'nvme nvme2: Identify Controller failed (-4)'):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, 'native IOMMU/NVMe'):
                 results(self.log() + message, self.nonce, case)
+
+    def test_profile_scripts_require_evidence(self):
+        case = dict(self.case, tests=['boot', 'numa-topology'], numa_nodes=2,
+                    numa_cpu_lists=['0', '1'])
+        log = ('\nCI_BEGIN abcdef unit\nCI_RESULT abcdef boot 0\n'
+               'NUMA_ONLINE=0-1 CPUs=0|1\nCI_RESULT abcdef numa-topology 0\n'
+               'CI_END abcdef unit 0\n')
+        self.assertEqual(len(results(log, self.nonce, case)), 2)
+        with self.assertRaisesRegex(ValueError, 'NUMA topology evidence'):
+            results(log.replace('NUMA_ONLINE=0-1 CPUs=0|1\n', ''), self.nonce, case)
+
+        case = dict(self.case, cpus=1, tests=['boot', 'single-die-topology'])
+        marker = 'SINGLE_DIE_DT numa=absent distance_map=absent CPUs=0'
+        log = ('\nCI_BEGIN abcdef unit\nCI_RESULT abcdef boot 0\n'
+               f'{marker}\nCI_RESULT abcdef single-die-topology 0\n'
+               'CI_END abcdef unit 0\n')
+        self.assertEqual(len(results(log, self.nonce, case)), 2)
+        for bad in (log.replace(marker, ''), log.replace('numa=absent', 'numa=present'),
+                    log.replace('CPUs=0', 'CPUs=0-15'),
+                    log.replace(marker, marker + '\n' + marker)):
+            with self.assertRaisesRegex(ValueError, 'single-die DT topology evidence'):
+                results(bad, self.nonce, case)
+
+        case = dict(self.case, tests=['boot', 'pcie-nvme'], pcie_msi='imsic',
+                    nvme_buses=['pcie-d0-p0'])
+        log = ('\nCI_BEGIN abcdef unit\nCI_RESULT abcdef boot 0\n'
+               'PCIE_NVME LINUXCI0 bus=pcie-d0-p0 bdf=0000:01:00.0 numa=0 route=imsic '
+               f'bytes=1048576 sha256={"a"*64} read_sha256={"a"*64} irq_before=10 irq_after=11\n'
+               ' CPU0\nCI_RESULT abcdef pcie-nvme 0\nCI_END abcdef unit 0\n')
+        self.assertEqual(len(results(log, self.nonce, case)), 2)
+        self.assertEqual(len(results(log.replace('numa=0', 'numa=-1'), self.nonce, case)), 2)
+        with self.assertRaisesRegex(ValueError, 'PCIe NVMe evidence'):
+            results(log.replace('PCIE_NVME LINUXCI0', 'NVME LINUXCI0'), self.nonce, case)
+        for old, new in (('LINUXCI0', 'LINUXCI1'), ('bdf=0000:', 'bdf=0003:'),
+                         ('route=imsic', 'route=imsi-rx'), ('bytes=1048576', 'bytes=4096'),
+                         ('read_sha256=' + 'a'*64, 'read_sha256=' + 'b'*64),
+                         ('irq_after=11', 'irq_after=10')):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                results(log.replace(old, new), self.nonce, case)
+        with self.assertRaisesRegex(ValueError, 'native IOMMU/NVMe error'):
+            results(log + 'nvme nvme0: I/O tag 0 QID 0 timeout\n', self.nonce, case)
+
+    def test_dual_die_pcie_requires_independent_endpoint_evidence(self):
+        case = dict(self.case, tests=['boot', 'pcie-nvme'], pcie_msi='imsi-rx',
+                    numa_nodes=2, nvme_buses=['pcie-d0-p0', 'pcie-d1-p0'])
+        proofs = []
+        for index in (0, 1):
+            proofs.append(
+                f'PCIE_NVME LINUXCI{index} bus=pcie-d{index}-p0 '
+                f'bdf={index*3:04x}:01:00.0 numa={index} route=imsi-rx '
+                f'bytes=1048576 sha256={"a"*64} read_sha256={"a"*64} '
+                'irq_before=10 irq_after=11')
+        def log(rows):
+            return ('\nCI_BEGIN abcdef unit\nCI_RESULT abcdef boot 0\n' +
+                    '\n'.join(rows) + '\nCI_RESULT abcdef pcie-nvme 0\n'
+                    'CI_END abcdef unit 0\n')
+        results(log(proofs), self.nonce, case)
+        results(log(list(reversed(proofs))), self.nonce, case)
+        for broken in ([proofs[0], proofs[0]], proofs[:1],
+                       [proofs[0], proofs[1].replace('numa=1', 'numa=0')],
+                       [proofs[0], proofs[1].replace('pcie-d1-p0', 'pcie-d0-p0')],
+                       [proofs[0], proofs[1].replace('bdf=0003:', 'bdf=0000:')]):
+            with self.subTest(proofs=broken), self.assertRaises(ValueError):
+                results(log(broken), self.nonce, case)
 
     def test_printk_interleaves_nonce(self):
         text = self.log().replace('CI_RESULT abcdef mm 0',
@@ -409,7 +676,7 @@ class Selection(unittest.TestCase):
              patch.dict(os.environ, {'CI': 'true', 'CI_DEFAULT_BRANCH': 'devel',
                                      'CI_COMMIT_BRANCH': 'devel', 'LINUX_CI_ONLY': 'boot'}, clear=True):
             data = select(Path(tmp))
-        self.assertEqual(len(data['selected']), 7)
+        self.assertEqual(len(data['selected']), 8)
         self.assertTrue(all(case.startswith(('kmh-boot-', 'bosc-boot-'))
                             for case in data['selected']))
 
@@ -432,7 +699,8 @@ class Selection(unittest.TestCase):
                 select(Path(tmp), requested=['kmh-boot-1'])
 
     def test_union(self):
-        self.assertEqual(impact(['mm/memory.c', 'drivers/nvme/host/pci.c']), {'boot', 'mm', 'native-iommu'})
+        self.assertEqual(impact(['mm/memory.c', 'drivers/nvme/host/pci.c']),
+                         {'boot', 'mm', 'native-iommu', 'pcie'})
 
     def test_unknown(self):
         self.assertIsNone(impact(['unknown.c']))
