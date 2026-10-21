@@ -2,38 +2,48 @@
 /dts-v1/;
 
 /*
- * One application hart with PCIe port 0 addressed through hardware die ID 1.
- * Other SoC peripherals intentionally retain their local, die-internal
- * addresses from kmh-bosc-soc-1die1c.dts.
- *
- * Run this FDT with QEMU's four-die model selecting die0/core0:
- *   soc-mode=multi,die-mask=0x1,core-mask=0x1:0:0:0
+ * One die selected from the four-die SoC. PCIe p0 uses hardware die ID 1.
+ * QEMU: soc-mode=multi,die-mask=0x1,core-mask=0x1:0:0:0.
  */
-#include "kmh-bosc-soc-1die1c.dts"
+#define KMH_NUMA_NODES 1
+#include "kmh-bosc-soc-multidie.dtsi"
 
 / {
 	model = "BOSC KMH 1-die 1-core PCIe die-id-1 SoC";
+
+	memory@80000000 {
+		device_type = "memory";
+		numa-node-id = <0>;
+		reg = <0x0 0x80000000 0x3 0x40000000>;
+	};
 };
 
-/* PLDM serial timing follows kmh-bosc-soc-iommu-1die1c-pldm.dts. */
+&autotest_rootfs { status = "okay"; };
+&autotest_workload { status = "okay"; };
+&autotest_trigger { status = "okay"; };
+&autotest_rootfs_reserved { status = "okay"; };
+&autotest_workload_reserved { status = "okay"; };
+
+&{/chosen} {
+	boot-hartid = <0>;
+	stdout-path = "serial0:115200n8";
+	bootargs = "console=hvc0 earlycon=sbi earlycon loglevel=8 drm.debug=0x2 amdgpu.cik=1 amdgpu.si=1 amdgpu.dpm=0 pcie_aspm=off pcie_port_pm=off amdgpu.vm_update_mode=3 root=/dev/sda1 rw task=0x0000000000000000 guest_task=0x0000000000000000";
+};
+
+&{/cpus} {
+	timebase-frequency = <13000000>;
+};
+
 &uart0 {
+	status = "okay";
 	clock-frequency = <200000000>;
 	current-speed = <12500000>;
 };
 
-/*
- * PCIe p0 is the one exception to the local-address layout.  Its DBI,
- * ECAM and MMIO parent windows use ((die-id 1) << 44) | local-address,
- * matching QEMU's die0 hardware window in multi mode.
- */
-&pci0 {
+&cpu0 {
 	status = "okay";
+};
 
-	reg = <0x104f 0x00000000 0x0 0x00400000>,
-	      <0x1048 0x00000000 0x0 0x10000000>;
-
-	ranges = <0x02000000 0x00 0x50000000
-		  0x1480 0x00000000 0x00 0x02000000>,
-		 <0x43000000 0x01 0x00000000
-		  0x1480 0x02000000 0x00 0x02000000>;
+&pci_die0_p0 {
+	status = "okay";
 };

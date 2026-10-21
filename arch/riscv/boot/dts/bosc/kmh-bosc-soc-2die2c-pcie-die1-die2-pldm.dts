@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/dts-v1/;
+
+/* PLDM profile for the dual-die PCIe topology. */
+#include "kmh-bosc-soc-2die2c-pcie-die1-die2.dts"
+
+/ {
+	model = "BOSC KMH 2-die 2-core PCIe die-id-1-2 PLDM SoC";
+};
+
+&{/cpus} {
+	timebase-frequency = <100000000>;
+};
