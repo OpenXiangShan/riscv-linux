@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/dts-v1/;
+
+/* Two dies, 16 application harts per die, DDR direct boot. */
+#define KMH_NUMA_NODES 2
+#include "kmh-bosc-soc-multidie.dtsi"
+
+/ {
+	model = "BOSC KMH 2-die 32-core SoC";
+
+	memory@80000000 {
+		device_type = "memory";
+		numa-node-id = <0>;
+		reg = <0x0 0x80000000 0x3 0x40000000>;
+	};
+};
+
+&autotest_rootfs { status = "okay"; };
+&autotest_workload { status = "okay"; };
+&autotest_trigger { status = "okay"; };
+&autotest_rootfs_reserved { status = "okay"; };
+&autotest_workload_reserved { status = "okay"; };
+
+&{/chosen} {
+	boot-hartid = <0>;
+	stdout-path = "serial0:115200n8";
+	bootargs = "console=ttyS0,115200 earlycon=sbi loglevel=7 root=/dev/pmem0 rootwait rw task=0x0000000000000000 guest_task=0x0000000000000000";
+};
+
+&{/cpus} {
+	timebase-frequency = <13000000>;
+};
+
+&uart0 {
+	status = "okay";
+	clock-frequency = <1843000>;
+	current-speed = <115200>;
+};
+
+&cpu0 { status = "okay"; };
+&cpu1 { status = "okay"; };
+&cpu2 { status = "okay"; };
+&cpu3 { status = "okay"; };
+&cpu4 { status = "okay"; };
+&cpu5 { status = "okay"; };
+&cpu6 { status = "okay"; };
+&cpu7 { status = "okay"; };
+&cpu8 { status = "okay"; };
+&cpu9 { status = "okay"; };
+&cpu10 { status = "okay"; };
+&cpu11 { status = "okay"; };
+&cpu12 { status = "okay"; };
+&cpu13 { status = "okay"; };
+&cpu14 { status = "okay"; };
+&cpu15 { status = "okay"; };
+&cpu16 { status = "okay"; };
+&cpu17 { status = "okay"; };
+&cpu18 { status = "okay"; };
+&cpu19 { status = "okay"; };
+&cpu20 { status = "okay"; };
+&cpu21 { status = "okay"; };
+&cpu22 { status = "okay"; };
+&cpu23 { status = "okay"; };
+&cpu24 { status = "okay"; };
+&cpu25 { status = "okay"; };
+&cpu26 { status = "okay"; };
+&cpu27 { status = "okay"; };
+&cpu28 { status = "okay"; };
+&cpu29 { status = "okay"; };
+&cpu30 { status = "okay"; };
+&cpu31 { status = "okay"; };

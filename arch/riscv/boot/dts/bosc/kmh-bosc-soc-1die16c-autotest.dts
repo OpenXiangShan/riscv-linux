@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/dts-v1/;
+
+/* True single-die, 16-core five-stage autotest boot with local MMIO. */
+#include "kmh-bosc-soc-singledie.dtsi"
+
+/ {
+	model = "BOSC KMH 1-die 16-core autotest SoC";
+
+	/* Normal RAM ends before the rootfs/workload PMEM windows. */
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x3 0x40000000>;
+	};
+
+};
+
+&soc {
+	/delete-node/ pci@4f00000000;
+	/delete-node/ pci@4f00800000;
+	/delete-node/ pci@4f01000000;
+};
+
+&{/cpus} {
+	timebase-frequency = <13000000>;
+};
+
+&{/chosen} {
+	boot-hartid = <0>;
+	stdout-path = "serial0:115200n8";
+	bootargs = "console=ttyS0,115200 earlycon=sbi loglevel=7 root=/dev/pmem0 rootwait rw task=0x0000000000000000 guest_task=0x0000000000000000";
+};
+
+&autotest_rootfs { status = "okay"; };
+&autotest_workload { status = "okay"; };
+&autotest_trigger { status = "okay"; };
+&autotest_rootfs_reserved { status = "okay"; };
+&autotest_workload_reserved { status = "okay"; };
+
+&uart0 {
+	status = "okay";
+	clock-frequency = <1843000>;
+	current-speed = <115200>;
+};
+
+&cpu0 { status = "okay"; };
+&cpu1 { status = "okay"; };
+&cpu2 { status = "okay"; };
+&cpu3 { status = "okay"; };
+&cpu4 { status = "okay"; };
+&cpu5 { status = "okay"; };
+&cpu6 { status = "okay"; };
+&cpu7 { status = "okay"; };
+&cpu8 { status = "okay"; };
+&cpu9 { status = "okay"; };
+&cpu10 { status = "okay"; };
+&cpu11 { status = "okay"; };
+&cpu12 { status = "okay"; };
+&cpu13 { status = "okay"; };
+&cpu14 { status = "okay"; };
+&cpu15 { status = "okay"; };

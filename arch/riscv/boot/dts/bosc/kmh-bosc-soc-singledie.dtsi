@@ -1,0 +1,409 @@
+/* Common single-die blocks with local, non-die-encoded addresses. */
+
+#define KMH_ISA "rv64imafdcbvh_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicond_zicntr_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zacas_zawrs_zfa_zfh_zfhmin_zca_zcb_zcmop_zba_zbb_zbc_zbkb_zbkc_zbkx_zbs_zkn_zknd_zkne_zknh_zks_zksed_zksh_zkt_zvbb_zve32f_zve32x_zve64f_zve64d_zve64x_zvfh_zvfhmin_zvkb_zvkt_sdtrig_shcounterenw_sha_shgatpa_shtvala_shvsatpa_shvstvala_shvstvecd_smaia_smcsrind_smmpm_smnpm_smstateen_ssaia_ssccptr_sscofpmf_sscounterenw_sscsrind_ssdbltrp_ssnpm_sspm_ssstateen_ssstrict_sstc_sstvala_sstvecd_ssu64xl_supm_svade_svinval_svnapot_svpbmt"
+#define KMH_ISA_EXT "i\0m\0a\0f\0d\0c\0b\0v\0h\0zic64b\0zicbom\0zicbop\0zicboz\0ziccamoa\0ziccif\0zicclsm\0ziccrse\0zicond\0zicntr\0zicsr\0zifencei\0zihintntl\0zihintpause\0zihpm\0zimop\0za64rs\0zacas\0zawrs\0zfa\0zfh\0zfhmin\0zca\0zcb\0zcmop\0zba\0zbb\0zbc\0zbkb\0zbkc\0zbkx\0zbs\0zkn\0zknd\0zkne\0zknh\0zks\0zksed\0zksh\0zkt\0zvbb\0zve32f\0zve32x\0zve64f\0zve64d\0zve64x\0zvfh\0zvfhmin\0zvkb\0zvkt\0sdtrig\0shcounterenw\0sha\0shgatpa\0shtvala\0shvsatpa\0shvstvala\0shvstvecd\0smaia\0smcsrind\0smmpm\0smnpm\0smstateen\0ssaia\0ssccptr\0sscofpmf\0sscounterenw\0sscsrind\0ssdbltrp\0ssnpm\0sspm\0ssstateen\0ssstrict\0sstc\0sstvala\0sstvecd\0ssu64xl\0supm\0svade\0svinval\0svnapot\0svpbmt"
+#define KMH_CPU_BODY(_idx, _cpu_ph, _intc_ph, _status) \
+    compatible = "riscv"; \
+    device_type = "cpu"; \
+    reg = <_idx>; \
+    status = _status; \
+    mmu-type = "riscv,sv48"; \
+    riscv,isa-base = "rv64i"; \
+    riscv,isa = KMH_ISA; \
+    riscv,isa-extensions = KMH_ISA_EXT; \
+    phandle = <_cpu_ph>; \
+    cpu_intc##_idx: interrupt-controller { \
+        compatible = "riscv,cpu-intc"; \
+        interrupt-controller; \
+        #interrupt-cells = <0x1>; \
+        phandle = <_intc_ph>; \
+    };
+/ {
+    #address-cells = <0x2>;
+    #size-cells = <0x2>;
+    compatible = "bosc,kmh-bosc-soc";
+    model = "BOSC KMH single-die SoC";
+
+    cpus {
+        #address-cells = <0x1>;
+        #size-cells = <0x0>;
+        timebase-frequency = <100000000>;
+
+        cpu0: cpu@0 {
+            KMH_CPU_BODY(0, 0x8080, 0x8081, "disabled")
+        };
+
+        cpu1: cpu@1 {
+            KMH_CPU_BODY(1, 0x807e, 0x807f, "disabled")
+        };
+
+        cpu2: cpu@2 {
+            KMH_CPU_BODY(2, 0x807c, 0x807d, "disabled")
+        };
+
+        cpu3: cpu@3 {
+            KMH_CPU_BODY(3, 0x807a, 0x807b, "disabled")
+        };
+
+        cpu4: cpu@4 {
+            KMH_CPU_BODY(4, 0x8078, 0x8079, "disabled")
+        };
+
+        cpu5: cpu@5 {
+            KMH_CPU_BODY(5, 0x8076, 0x8077, "disabled")
+        };
+
+        cpu6: cpu@6 {
+            KMH_CPU_BODY(6, 0x8074, 0x8075, "disabled")
+        };
+
+        cpu7: cpu@7 {
+            KMH_CPU_BODY(7, 0x8072, 0x8073, "disabled")
+        };
+
+        cpu8: cpu@8 {
+            KMH_CPU_BODY(8, 0x8070, 0x8071, "disabled")
+        };
+
+        cpu9: cpu@9 {
+            KMH_CPU_BODY(9, 0x806e, 0x806f, "disabled")
+        };
+
+        cpu10: cpu@10 {
+            KMH_CPU_BODY(10, 0x806c, 0x806d, "disabled")
+        };
+
+        cpu11: cpu@11 {
+            KMH_CPU_BODY(11, 0x806a, 0x806b, "disabled")
+        };
+
+        cpu12: cpu@12 {
+            KMH_CPU_BODY(12, 0x8068, 0x8069, "disabled")
+        };
+
+        cpu13: cpu@13 {
+            KMH_CPU_BODY(13, 0x8066, 0x8067, "disabled")
+        };
+
+        cpu14: cpu@14 {
+            KMH_CPU_BODY(14, 0x8064, 0x8065, "disabled")
+        };
+
+        cpu15: cpu@15 {
+            KMH_CPU_BODY(15, 0x8062, 0x8063, "disabled")
+        };
+
+    };
+
+    soc: soc {
+        compatible = "bosc,kmh-bosc-soc", "simple-bus";
+        ranges;
+        #address-cells = <0x2>;
+        #size-cells = <0x2>;
+
+        imsics_m: interrupt-controller@1c000000 {
+            compatible = "bosc,kmh-v2-imsics", "riscv,imsics";
+            interrupt-controller;
+            msi-controller;
+            #interrupt-cells = <0x0>;
+            #msi-cells = <0x0>;
+            riscv,num-ids = <0xff>;
+            riscv,group-index-bits = <0x0>;
+            riscv,hart-index-bits = <0x4>;
+            riscv,hart-indexes = <
+                0 1 2 3 4 5 6 7
+                8 9 10 11 12 13 14 15
+            >;
+            reg = <0x0 0x1c000000 0x0 0x10000>;
+            interrupts-extended =
+                <&cpu_intc0 0x0b>, <&cpu_intc1 0x0b>, <&cpu_intc2 0x0b>, <&cpu_intc3 0x0b>, <&cpu_intc4 0x0b>, <&cpu_intc5 0x0b>, <&cpu_intc6 0x0b>, <&cpu_intc7 0x0b>,
+                <&cpu_intc8 0x0b>, <&cpu_intc9 0x0b>, <&cpu_intc10 0x0b>, <&cpu_intc11 0x0b>, <&cpu_intc12 0x0b>, <&cpu_intc13 0x0b>, <&cpu_intc14 0x0b>, <&cpu_intc15 0x0b>;
+        };
+
+        imsics_s: interrupt-controller@1d000000 {
+            compatible = "bosc,kmh-v2-imsics", "riscv,imsics";
+            interrupt-controller;
+            msi-controller;
+            #interrupt-cells = <0x0>;
+            #msi-cells = <0x0>;
+            riscv,num-ids = <0xff>;
+            riscv,guest-index-bits = <0x3>;
+            riscv,group-index-bits = <0x0>;
+            riscv,hart-index-bits = <0x4>;
+            riscv,hart-indexes = <
+                0 1 2 3 4 5 6 7
+                8 9 10 11 12 13 14 15
+            >;
+            reg = <0x0 0x1d000000 0x0 0x80000>;
+            interrupts-extended =
+                <&cpu_intc0 0x09>, <&cpu_intc1 0x09>, <&cpu_intc2 0x09>, <&cpu_intc3 0x09>, <&cpu_intc4 0x09>, <&cpu_intc5 0x09>, <&cpu_intc6 0x09>, <&cpu_intc7 0x09>,
+                <&cpu_intc8 0x09>, <&cpu_intc9 0x09>, <&cpu_intc10 0x09>, <&cpu_intc11 0x09>, <&cpu_intc12 0x09>, <&cpu_intc13 0x09>, <&cpu_intc14 0x09>, <&cpu_intc15 0x09>;
+        };
+
+        mtimer: mtimer@19004000 {
+            compatible = "riscv,aclint-mtimer";
+            reg = <0x0 0x1900bff8 0x0 0x8 0x0 0x19004000 0x0 0x7ff8>;
+            interrupts-extended =
+                <&cpu_intc0 0x07>, <&cpu_intc1 0x07>, <&cpu_intc2 0x07>, <&cpu_intc3 0x07>, <&cpu_intc4 0x07>, <&cpu_intc5 0x07>, <&cpu_intc6 0x07>, <&cpu_intc7 0x07>,
+                <&cpu_intc8 0x07>, <&cpu_intc9 0x07>, <&cpu_intc10 0x07>, <&cpu_intc11 0x07>, <&cpu_intc12 0x07>, <&cpu_intc13 0x07>, <&cpu_intc14 0x07>, <&cpu_intc15 0x07>;
+        };
+
+        mswi: mswi@19000000 {
+            compatible = "riscv,aclint-mswi";
+            interrupt-controller;
+            #interrupt-cells = <0x0>;
+            reg = <0x0 0x19000000 0x0 0x4000>;
+            interrupts-extended =
+                <&cpu_intc0 0x03>, <&cpu_intc1 0x03>, <&cpu_intc2 0x03>, <&cpu_intc3 0x03>, <&cpu_intc4 0x03>, <&cpu_intc5 0x03>, <&cpu_intc6 0x03>, <&cpu_intc7 0x03>,
+                <&cpu_intc8 0x03>, <&cpu_intc9 0x03>, <&cpu_intc10 0x03>, <&cpu_intc11 0x03>, <&cpu_intc12 0x03>, <&cpu_intc13 0x03>, <&cpu_intc14 0x03>, <&cpu_intc15 0x03>;
+        };
+
+        aplic_m_die0: interrupt-controller@1e020000 {
+            compatible = "bosc,kmh-v2-aplic", "riscv,aplic";
+            interrupt-controller;
+            #address-cells = <0x0>;
+            #interrupt-cells = <0x2>;
+            riscv,num-sources = <0xc0>;
+            riscv,children = <&aplic_s_die0>;
+            riscv,delegation = <&aplic_s_die0 0x1 0xc0>;
+            msi-parent = <&imsics_m>;
+            reg = <0x0 0x1e020000 0x0 0x4000>;
+        };
+
+        aplic_s_die0: interrupt-controller@1e024000 {
+            compatible = "bosc,kmh-v2-aplic", "riscv,aplic";
+            interrupt-controller;
+            #address-cells = <0x0>;
+            #interrupt-cells = <0x2>;
+            riscv,num-sources = <0xc0>;
+            msi-parent = <&imsics_s>;
+            reg = <0x0 0x1e024000 0x0 0x4000>;
+        };
+
+        uart0: serial@4000000 {
+            compatible = "ns16550a";
+            status = "disabled";
+            reg-shift = <0x2>;
+            clock-frequency = <11000000>;
+            current-speed = <115200>;
+            interrupt-parent = <&aplic_s_die0>;
+            interrupts = <32 4>;
+            reg = <0x0 0x4000000 0x0 0x10000>;
+        };
+
+        dma0: dma-controller@b000000 {
+            compatible = "snps,axi-dma-1.01a";
+            status = "disabled";
+            snps,data-width = <0x8>;
+            snps,dma-masters = <0x1>;
+            #dma-cells = <0x1>;
+            dma-channels = <0x2>;
+            dma-controller;
+            interrupt-parent = <&aplic_s_die0>;
+            interrupts = <0x28 0x4>;
+            reg = <0x0 0xb000000 0x0 0x1000>;
+        };
+
+        pci_die0_p0: pci@4f00000000 {
+            compatible = "bosc,kmh-bosc-soc-pcie";
+            device_type = "pci";
+            status = "disabled";
+            linux,pci-domain = <0x0>;
+            bus-range = <0x0 0xff>;
+            num-lanes = <0x1>;
+            max-link-speed = <0x1>;
+            #address-cells = <0x3>;
+            #size-cells = <0x2>;
+            #interrupt-cells = <0x1>;
+            interrupt-parent = <&aplic_s_die0>;
+            msi-parent = <&imsics_s>;
+            interrupt-names = "msi", "hp";
+            interrupts = <76 4 75 4>;
+            interrupt-map-mask = <0x1800 0x0 0x0 0x7>;
+            interrupt-map = <
+                0x0 0x0 0x0 0x1 &aplic_s_die0 76 0x4
+                0x0 0x0 0x0 0x2 &aplic_s_die0 76 0x4
+                0x0 0x0 0x0 0x3 &aplic_s_die0 76 0x4
+                0x0 0x0 0x0 0x4 &aplic_s_die0 76 0x4
+                0x800 0x0 0x0 0x1 &aplic_s_die0 76 0x4
+                0x800 0x0 0x0 0x2 &aplic_s_die0 76 0x4
+                0x800 0x0 0x0 0x3 &aplic_s_die0 76 0x4
+                0x800 0x0 0x0 0x4 &aplic_s_die0 76 0x4
+                0x1000 0x0 0x0 0x1 &aplic_s_die0 76 0x4
+                0x1000 0x0 0x0 0x2 &aplic_s_die0 76 0x4
+                0x1000 0x0 0x0 0x3 &aplic_s_die0 76 0x4
+                0x1000 0x0 0x0 0x4 &aplic_s_die0 76 0x4
+                0x1800 0x0 0x0 0x1 &aplic_s_die0 76 0x4
+                0x1800 0x0 0x0 0x2 &aplic_s_die0 76 0x4
+                0x1800 0x0 0x0 0x3 &aplic_s_die0 76 0x4
+                0x1800 0x0 0x0 0x4 &aplic_s_die0 76 0x4
+            >;
+            reg-names = "dbi", "config";
+            reg = <0x4f 0x0 0x0 0x400000>,
+                  <0x48 0x0 0x0 0x10000000>;
+            ranges = <0x02000000 0x0 0x50000000
+                      0x480 0x0 0x0 0x2000000>,
+                     <0x43000000 0x1 0x0
+                      0x480 0x20000000 0x0 0x2000000>;
+            dma-ranges = <0x02000000 0x0 0x80000000
+                          0x0 0x80000000 0x0 0x80000000>;
+        };
+
+        pci_die0_p1: pci@4f00800000 {
+            compatible = "bosc,kmh-bosc-soc-pcie";
+            device_type = "pci";
+            status = "disabled";
+            linux,pci-domain = <0x1>;
+            bus-range = <0x0 0xff>;
+            num-lanes = <0x1>;
+            max-link-speed = <0x1>;
+            #address-cells = <0x3>;
+            #size-cells = <0x2>;
+            #interrupt-cells = <0x1>;
+            interrupt-parent = <&aplic_s_die0>;
+            msi-parent = <&imsics_s>;
+            interrupt-names = "msi", "hp";
+            interrupts = <82 4 81 4>;
+            interrupt-map-mask = <0x1800 0x0 0x0 0x7>;
+            interrupt-map = <
+                0x0 0x0 0x0 0x1 &aplic_s_die0 82 0x4
+                0x0 0x0 0x0 0x2 &aplic_s_die0 82 0x4
+                0x0 0x0 0x0 0x3 &aplic_s_die0 82 0x4
+                0x0 0x0 0x0 0x4 &aplic_s_die0 82 0x4
+                0x800 0x0 0x0 0x1 &aplic_s_die0 82 0x4
+                0x800 0x0 0x0 0x2 &aplic_s_die0 82 0x4
+                0x800 0x0 0x0 0x3 &aplic_s_die0 82 0x4
+                0x800 0x0 0x0 0x4 &aplic_s_die0 82 0x4
+                0x1000 0x0 0x0 0x1 &aplic_s_die0 82 0x4
+                0x1000 0x0 0x0 0x2 &aplic_s_die0 82 0x4
+                0x1000 0x0 0x0 0x3 &aplic_s_die0 82 0x4
+                0x1000 0x0 0x0 0x4 &aplic_s_die0 82 0x4
+                0x1800 0x0 0x0 0x1 &aplic_s_die0 82 0x4
+                0x1800 0x0 0x0 0x2 &aplic_s_die0 82 0x4
+                0x1800 0x0 0x0 0x3 &aplic_s_die0 82 0x4
+                0x1800 0x0 0x0 0x4 &aplic_s_die0 82 0x4
+            >;
+            reg-names = "dbi", "config";
+            reg = <0x4f 0x800000 0x0 0x400000>,
+                  <0x49 0x0 0x0 0x10000000>;
+            ranges = <0x02000000 0x0 0x54000000
+                      0x4e0 0x0 0x0 0x2000000>,
+                     <0x43000000 0x1 0x0
+                      0x4e0 0x20000000 0x0 0x2000000>;
+            dma-ranges = <0x02000000 0x0 0x80000000
+                          0x0 0x80000000 0x0 0x80000000>;
+        };
+
+        pci_die0_p2: pci@4f01000000 {
+            compatible = "bosc,kmh-bosc-soc-pcie";
+            device_type = "pci";
+            status = "disabled";
+            linux,pci-domain = <0x2>;
+            bus-range = <0x0 0xff>;
+            num-lanes = <0x1>;
+            max-link-speed = <0x1>;
+            #address-cells = <0x3>;
+            #size-cells = <0x2>;
+            #interrupt-cells = <0x1>;
+            interrupt-parent = <&aplic_s_die0>;
+            msi-parent = <&imsics_s>;
+            interrupt-names = "msi", "hp";
+            interrupts = <88 4 87 4>;
+            interrupt-map-mask = <0x1800 0x0 0x0 0x7>;
+            interrupt-map = <
+                0x0 0x0 0x0 0x1 &aplic_s_die0 88 0x4
+                0x0 0x0 0x0 0x2 &aplic_s_die0 88 0x4
+                0x0 0x0 0x0 0x3 &aplic_s_die0 88 0x4
+                0x0 0x0 0x0 0x4 &aplic_s_die0 88 0x4
+                0x800 0x0 0x0 0x1 &aplic_s_die0 88 0x4
+                0x800 0x0 0x0 0x2 &aplic_s_die0 88 0x4
+                0x800 0x0 0x0 0x3 &aplic_s_die0 88 0x4
+                0x800 0x0 0x0 0x4 &aplic_s_die0 88 0x4
+                0x1000 0x0 0x0 0x1 &aplic_s_die0 88 0x4
+                0x1000 0x0 0x0 0x2 &aplic_s_die0 88 0x4
+                0x1000 0x0 0x0 0x3 &aplic_s_die0 88 0x4
+                0x1000 0x0 0x0 0x4 &aplic_s_die0 88 0x4
+                0x1800 0x0 0x0 0x1 &aplic_s_die0 88 0x4
+                0x1800 0x0 0x0 0x2 &aplic_s_die0 88 0x4
+                0x1800 0x0 0x0 0x3 &aplic_s_die0 88 0x4
+                0x1800 0x0 0x0 0x4 &aplic_s_die0 88 0x4
+            >;
+            reg-names = "dbi", "config";
+            reg = <0x4f 0x1000000 0x0 0x400000>,
+                  <0x4a 0x0 0x0 0x10000000>;
+            ranges = <0x02000000 0x0 0x58000000
+                      0x4f0 0x0 0x0 0x2000000>,
+                     <0x43000000 0x1 0x0
+                      0x4f0 0x20000000 0x0 0x2000000>;
+            dma-ranges = <0x02000000 0x0 0x80000000
+                          0x0 0x80000000 0x0 0x80000000>;
+        };
+
+    };
+
+    /* Five-stage boot image windows; board profiles enable them together. */
+    autotest_rootfs: pmem@3c0000000 {
+        compatible = "pmem-region", "nvdimm";
+        reg = <0x3 0xc0000000 0x0 0x20000000>;
+        status = "disabled";
+    };
+
+    autotest_workload: pmem@3e0000000 {
+        compatible = "pmem-region", "nvdimm";
+        reg = <0x3 0xe0000000 0x0 0x80000000>;
+        status = "disabled";
+    };
+
+    reserved-memory {
+        #address-cells = <0x2>;
+        #size-cells = <0x2>;
+        ranges;
+
+        einj_workspace: einj@87000000 {
+            reg = <0x0 0x87000000 0x0 0x3000>;
+            no-map;
+        };
+
+        erst_workspace: erst@87003000 {
+            reg = <0x0 0x87003000 0x0 0x1000>;
+            no-map;
+        };
+
+        error_log_buffer: error-log@87004000 {
+            reg = <0x0 0x87004000 0x0 0x2000>;
+            no-map;
+        };
+
+        autotest_trigger: my_reserved_buffer@90000000 {
+            compatible = "my,reserved-mem";
+            reg = <0x0 0x90000000 0x0 0x200000>;
+            status = "disabled";
+        };
+
+        autotest_rootfs_reserved: region@3c0000000 {
+            reg = <0x3 0xc0000000 0x0 0x20000000>;
+            no-map;
+            status = "disabled";
+        };
+
+        autotest_workload_reserved: region@3e0000000 {
+            reg = <0x3 0xe0000000 0x0 0x80000000>;
+            no-map;
+            status = "disabled";
+        };
+    };
+
+    aliases {
+        serial0 = &uart0;
+    };
+
+    chosen {
+        boot-hartid = <0x0>;
+        stdout-path = "serial0:115200n8";
+        bootargs = "console=hvc0 earlycon=sbi loglevel=8 pcie_aspm=off pcie_port_pm=off root=/dev/sda rootwait rw";
+        opensbi-config {
+            compatible = "opensbi,config";
+            cold-boot-harts = <&cpu0>;
+        };
+    };
+};

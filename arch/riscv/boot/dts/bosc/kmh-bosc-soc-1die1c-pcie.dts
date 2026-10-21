@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/dts-v1/;
+
+/* One die, one application hart and PCIe p0 using local addresses. */
+#include "kmh-bosc-soc-singledie.dtsi"
+
+/ {
+	model = "BOSC KMH 1-die 1-core PCIe SoC";
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x3 0x40000000>;
+	};
+};
+
+&autotest_rootfs { status = "okay"; };
+&autotest_workload { status = "okay"; };
+&autotest_trigger { status = "okay"; };
+&autotest_rootfs_reserved { status = "okay"; };
+&autotest_workload_reserved { status = "okay"; };
+
+&{/chosen} {
+	boot-hartid = <0>;
+	stdout-path = "serial0:115200n8";
+	bootargs = "console=hvc0 earlycon=sbi earlycon loglevel=8 drm.debug=0x2 amdgpu.cik=1 amdgpu.si=1 amdgpu.dpm=0 pcie_aspm=off pcie_port_pm=off amdgpu.vm_update_mode=3 root=/dev/sda1 rw task=0x0000000000000000 guest_task=0x0000000000000000";
+};
+
+&{/cpus} {
+	timebase-frequency = <13000000>;
+};
+
+&uart0 {
+	status = "okay";
+	clock-frequency = <5600000>;
+};
+
+&cpu0 {
+	status = "okay";
+};
+
+&pci_die0_p0 {
+	status = "okay";
+};

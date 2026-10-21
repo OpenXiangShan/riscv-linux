@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/dts-v1/;
+
+/* Single die, one hart, and PCIe p0 using the integrated iMSI-RX. */
+#include "kmh-bosc-soc-singledie.dtsi"
+
+/ {
+	model = "BOSC KMH 1-die 1-core iMSI-RX SoC";
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x3 0x40000000>;
+	};
+};
+
+&autotest_rootfs { status = "okay"; };
+&autotest_workload { status = "okay"; };
+&autotest_trigger { status = "okay"; };
+&autotest_rootfs_reserved { status = "okay"; };
+&autotest_workload_reserved { status = "okay"; };
+
+&{/chosen} {
+	boot-hartid = <0>;
+	stdout-path = "serial0:115200n8";
+	bootargs = "console=ttyS0,115200 earlycon=sbi loglevel=7 root=/dev/pmem0 rootwait rw pcie_aspm=off pcie_port_pm=off task=0x0000000000000000 guest_task=0x0000000000000000";
+};
+
+&{/cpus} {
+	timebase-frequency = <13000000>;
+};
+
+&uart0 {
+	status = "okay";
+	clock-frequency = <5600000>;
+};
+
+&cpu0 {
+	status = "okay";
+};
+
+&pci_die0_p0 {
+	status = "okay";
+	/delete-property/ msi-parent;
+	snps,imsi-rx-forward;
+	dma-ranges = <0x02000000 0x0 0x80000000 0x0 0x80000000 0x0 0x80000000>,
+		     <0x03000000 0x2 0x0 0x2 0x0 0x1 0x0>,
+		     <0x03000000 0x1 0x0 0x1 0x0 0x1 0x0>,
+		     <0x03000000 0x3 0x0 0x3 0x0 0x0 0xc0000000>;
+	ranges = <0x02000000 0x0 0x50000000 0x480 0x0 0x0 0x02000000>,
+		 <0x03000000 0x1 0x0 0x480 0x02000000 0x0 0x02000000>;
+};

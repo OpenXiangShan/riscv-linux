@@ -4,9 +4,15 @@
 
 dtb-$(CONFIG_SOC_XIANGSHAN) += \
 	kmh-bosc-soc-1die1c-pcie-die1.dtb \
+	kmh-bosc-soc-1die1c-pcie.dtb \
+	kmh-bosc-soc-2die2c-pcie-die1-die2.dtb \
+	kmh-bosc-soc-2die2c-pcie-die1-die2-imsi-rx-pldm.dtb \
+	kmh-bosc-soc-2die2c-pcie-die1-die2-imsi-rx.dtb \
+	kmh-bosc-soc-2die32c.dtb \
 	kmh-bosc-soc-1die16c.dtb \
+	kmh-bosc-soc-1die16c-autotest.dtb \
 	kmh-bosc-soc-1die1c.dtb \
-	kmh-bosc-soc-iMSI-RX-1die1c.dtb \
+	kmh-bosc-soc-1die1c-pcie-imsi-rx.dtb \
 	kmh-bosc-soc-iommu-1die1c.dtb \
 	kmh-bosc-soc-iommu-1die1c-pldm.dtb \
 	kmh-v2-1core.dtb \

@@ -45,7 +45,7 @@ properties:
   interrupts:
     items:
       - description: Integrated MSI receiver interrupt
-      - description: Hot-plug interrupt
+      - description: System interrupt (SII), using the legacy driver name hp
 
   interrupt-names:
     items:
@@ -86,13 +86,13 @@ examples:
         num-lanes = <1>;
         max-link-speed = <1>;
         interrupt-parent = <&aplic>;
-        interrupts = <13 IRQ_TYPE_LEVEL_HIGH>, <18 IRQ_TYPE_LEVEL_HIGH>;
+        interrupts = <76 IRQ_TYPE_LEVEL_HIGH>, <75 IRQ_TYPE_LEVEL_HIGH>;
         interrupt-names = "msi", "hp";
         interrupt-map-mask = <0 0 0 7>;
-        interrupt-map = <0 0 0 1 &aplic 14 IRQ_TYPE_LEVEL_HIGH>,
-                        <0 0 0 2 &aplic 15 IRQ_TYPE_LEVEL_HIGH>,
-                        <0 0 0 3 &aplic 16 IRQ_TYPE_LEVEL_HIGH>,
-                        <0 0 0 4 &aplic 17 IRQ_TYPE_LEVEL_HIGH>;
+        interrupt-map = <0 0 0 1 &aplic 76 IRQ_TYPE_LEVEL_HIGH>,
+                        <0 0 0 2 &aplic 76 IRQ_TYPE_LEVEL_HIGH>,
+                        <0 0 0 3 &aplic 76 IRQ_TYPE_LEVEL_HIGH>,
+                        <0 0 0 4 &aplic 76 IRQ_TYPE_LEVEL_HIGH>;
         snps,imsi-rx-forward;
         ranges = <0x02000000 0 0x50000000 0x1480 0 0 0x02000000>,
                  <0x43000000 1 0x00000000 0x1480 0x02000000 0 0x02000000>;
