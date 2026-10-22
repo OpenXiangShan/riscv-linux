@@ -37,6 +37,8 @@
       "id": "bosc-autotest-16",
       "dt": "kmh-bosc-soc-1die16c-autotest",
       "cpus": 16,
+      "memory": "32G",
+      "memory_reg": "0000000080000000000000034000000000000004600000000000000420000000",
       "tests": [
         "boot",
         "thp-default",

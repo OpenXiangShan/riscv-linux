@@ -51,6 +51,13 @@ TCG/inner-KVM 环境的实测耗时约 3 分钟（host）和 6 分钟（guest）
   另含 PMEM 保留区。表格的核数是预期 online CPU 数，具体参数以逐项命令为准。
   MCU/RTL/FPGA/ACPI 测试仍不在此 Linux CI 范围内。
 
+`bosc-autotest-16` 在 `98aeef59df36` 扩展 DTS 后使用 single 模式
+`-smp 16,maxcpus=17 -m32G`，不是 multi 模式的 `-m128G`。其 DDR 窗口为
+`[0x80000000, 0x880000000)`；普通 RAM 为
+`[0x80000000, 0x3c0000000)` 和 `[0x460000000, 0x880000000)`，避开 PMEM
+保留区。启动测试通过 case 的 `memory_reg` 精确检查两段，其他 case 保留
+原来的 13 GiB 单段断言。内核可见普通 RAM 合计 29.5 GiB，DDR 窗口为 32 GiB。
+
 ## 统一 PASS / FAIL 判定
 
 1. 使用同一 run ID、源码指纹和哈希校验过的 bundle；缺少结果或陈旧结果不能通过。
@@ -236,7 +243,7 @@ Mapper 保持关闭，DID 使用原 PCI requester ID。下文记录的历史实�
 
 | 子测试 ID | 测试点 | 通过条件 |
 | --- | --- | --- |
-| `boot` | 五段式启动、Linux 仓库 DTB、PMEM root/workload、SMP、时钟及内存布局 | 设备 /dev/pmem0 和 /dev/pmem1 存在；根为 overlay；/opt 为 pmem1 ext4；uname -r 等于新构建版本；online CPU 集合精确匹配 case；timebase 为 KMH 1 MHz 或 BOSC 13 MHz；memory@80000000/reg 为起点 0x80000000、大小 0x340000000（13 GiB）。另须满足统一 OpenSBI handoff 和交互 shell 校验。 |
+| `boot` | 五段式启动、Linux 仓库 DTB、PMEM root/workload、SMP、时钟及内存布局 | 设备 /dev/pmem0 和 /dev/pmem1 存在；根为 overlay；/opt 为 pmem1 ext4；uname -r 等于新构建版本；online CPU 集合精确匹配 case；timebase 为 KMH 1 MHz 或 BOSC 13 MHz；memory@80000000/reg 按 case 的 memory_reg 精确匹配，默认起点 0x80000000、大小 0x340000000（13 GiB）；bosc-autotest-16 检查绕开 PMEM 的两段。另须满足统一 OpenSBI handoff 和交互 shell 校验。 |
 | `thp-default` | 发行配置的 THP 默认策略 | /sys/kernel/mm/transparent_hugepage/enabled 包含 [never]。 |
 | `mm-map-fixed` | MAP_FIXED_NOREPLACE 的地址冲突及映射语义 | map_fixed_noreplace 返回 0；不存在非 SKIP 的 TAP not ok。 |
 | `mm-madv-populate` | MADV_POPULATE_READ/WRITE 预填充及错误路径 | madv_populate 返回 0；全部实际执行的 TAP 断言通过。 |

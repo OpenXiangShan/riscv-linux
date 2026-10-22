@@ -57,6 +57,7 @@ def workload(work, directory, case, rootfs, assets=None):
     env = {'CI_NONCE': nonce, 'CI_CASE': case['id'], 'CI_KERNEL': release,
            'CI_ONLINE': '0' if case['cpus'] == 1 else f'0-{case["cpus"]-1}',
            'CI_TIMEBASE': '00c65d40' if case['machine'] == 'bosc' else '000f4240',
+           'CI_MEMORY_REG': case.get('memory_reg', '00000000800000000000000340000000'),
            'CI_MACHINE': case['machine'], 'CI_NVME_ROOTS': str(len(nvme_buses(case))),
            'CI_NUMA_NODES': str(case.get('numa_nodes', 0)),
            'CI_NUMA_CPU_LISTS': '|'.join(case.get('numa_cpu_lists', [])),

@@ -12,7 +12,7 @@ boot)
     frequency=$(od -An -tx1 /sys/firmware/devicetree/base/cpus/timebase-frequency | tr -d ' \n')
     test "$frequency" = "$CI_TIMEBASE"
     memory=$(od -An -tx1 /sys/firmware/devicetree/base/memory@80000000/reg | tr -d ' \n')
-    test "$memory" = 00000000800000000000000340000000
+    test "$memory" = "${CI_MEMORY_REG:-00000000800000000000000340000000}"
     cat /proc/cmdline /proc/mounts
     echo "Linux=$CI_KERNEL online=$CI_ONLINE timebase_be=$frequency memory_be=$memory"
     ;;

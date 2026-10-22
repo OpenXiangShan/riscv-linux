@@ -18,6 +18,8 @@ def lint():
         assert len(set(case['tests'])) == len(case['tests'])
         assert all(re.fullmatch('[a-z0-9_-]+', t) for t in case['tests'])
         assert 0 < case['timeout'] <= 7200
+        if 'memory_reg' in case:
+            assert re.fullmatch(r'(?:[0-9a-f]{32})+', case['memory_reg']), case['id']
         assert (SOURCE / 'arch/riscv/boot/dts/bosc' / (case['dt'] + '.dts')).is_file()
         assert set(case.get('allowed_skips', {})) <= set(case['tests'])
         assert set(case.get('capability_skips', {})) <= set(case['tests'])

@@ -130,6 +130,32 @@ class NativeIommuCommand(unittest.TestCase):
             self.assertTrue(self.dt_has(dual, root, 'snps,imsi-rx-forward'))
             self.assertFalse(self.dt_has(dual, root, 'msi-parent'))
 
+    def test_bosc_autotest_memory_matches_dt(self):
+        from common import SOURCE, catalog
+        from runner import command
+
+        case = next(c for c in catalog() if c['id'] == 'bosc-autotest-16')
+        dtb = self.compile_dt(SOURCE / 'arch/riscv/boot/dts/bosc' /
+                              (case['dt'] + '.dts'), self.tmp)
+        cells = [int(value, 16) for value in self.dt_prop(
+            dtb, '/memory@80000000', 'reg', 'x').stdout.split()]
+        self.assertEqual(''.join(f'{value:08x}' for value in cells),
+                         case['memory_reg'])
+        ranges = [((cells[i] << 32) | cells[i + 1],
+                   (cells[i + 2] << 32) | cells[i + 3])
+                  for i in range(0, len(cells), 4)]
+        self.assertEqual(ranges, [(0x80000000, 0x340000000),
+                                  (0x460000000, 0x420000000)])
+        work = Path(self.tmp.name)
+        args = command(work, work, case, work / 'rootfs.ext4')
+        self.assertIn('soc-mode=single', args[args.index('-M') + 1])
+        self.assertEqual(args[args.index('-m') + 1], '32G')
+        self.assertEqual(args[args.index('-smp') + 1], '16,maxcpus=17')
+        ram_end = 0x80000000 + int(args[args.index('-m') + 1][:-1]) * 1024**3
+        self.assertEqual(max(start + size for start, size in ranges), ram_end)
+        for start, size in ranges:
+            self.assertTrue(start + size <= 0x3c0000000 or start >= 0x460000000)
+
     def test_bosc_numa_follows_soc_description(self):
         from common import SOURCE, catalog
         dts = SOURCE / 'arch/riscv/boot/dts/bosc'

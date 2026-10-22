@@ -21,9 +21,11 @@ build recipe. The firmware builder verifies the embedded DTB byte-for-byte.
 The trigger supplies only the task address; it does not override hardware
 properties or board bootargs. Original KMH 1/16-core and BOSC 1/16-core board
 DTBs are mandatory baselines. KMH uses 1 MHz; BOSC uses 13 MHz. Single-die
-BOSC cases use -m16G. Multi-die DDR cases use soc-mode=multi with die/core
-masks and -m64G; the ordinary die0 RAM range remains 13 GiB, with separate
-PMEM reservations.
+BOSC cases normally use -m16G; bosc-autotest-16 uses -m32G to back its full
+32-GiB single-die DDR window. Its DT has two ordinary RAM ranges around the
+reserved PMEM aperture, and boot checks both ranges. Multi-die DDR cases use
+soc-mode=multi with die/core masks and -m64G; the ordinary die0 RAM range
+remains 13 GiB, with separate PMEM reservations.
 
 The BOSC profile matrix also covers the true single-die 16-core autotest DTB,
 single-RC IMSIC and iMSI-RX profiles, the two-die 32-core NUMA profile, and the
