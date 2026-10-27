@@ -17,6 +17,9 @@ description: |
   addresses. CPU resource mappings, PCI target addresses and inbound DMA
   addresses retain their normal meanings. Local addresses without a die ID
   use the same controller interface.
+  The APP window contains an additional W1C MSI bank latch in bits 15:8
+  of EP_INT_STA_REG0 at offset 0x80000. Software clears the DWC per-vector
+  status and then this latch before completing the parent interrupt.
 
 allOf:
   - $ref: /schemas/pci/snps,dw-pcie.yaml#
@@ -36,11 +39,13 @@ properties:
     items:
       - description: DBI registers, including the integrated iATU registers
       - description: Downstream configuration space window
+      - description: SoC application registers, including the MSI bank latch
 
   reg-names:
     items:
       - const: dbi
       - const: config
+      - const: app
 
   interrupts:
     items:
@@ -53,6 +58,8 @@ properties:
       - const: hp
 
   msi-parent: true
+
+  numa-node-id: true
 
   snps,imsi-rx-forward: true
 
@@ -77,8 +84,9 @@ examples:
         compatible = "bosc,kmh-bosc-soc-pcie";
         device_type = "pci";
         reg = <0x104f 0x00000000 0x0 0x00400000>,
-              <0x1048 0x00000000 0x0 0x10000000>;
-        reg-names = "dbi", "config";
+              <0x1048 0x00000000 0x0 0x10000000>,
+              <0x104f 0x00400000 0x0 0x00100000>;
+        reg-names = "dbi", "config", "app";
         #address-cells = <3>;
         #size-cells = <2>;
         #interrupt-cells = <1>;
