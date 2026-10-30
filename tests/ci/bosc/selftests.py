@@ -48,6 +48,16 @@ def build_tests(work, cases, cross, jobs):
         for target in targets or ['virtio-genirq-test']:
             if not (dest / target).is_file():
                 raise ValueError('selftest make succeeded without output: ' + target)
+    if 'binder' in groups:
+        dest = out / 'binder'
+        dest.mkdir()
+        targets = ['binderfs_test', 'binder_ipc_test']
+        run_logged(['make', '-C', stage / 'tools/testing/selftests/filesystems/binderfs',
+                    *common, f'OUTPUT={dest}', *[dest / t for t in targets]],
+                   work / 'selftest-logs/binder.log', timeout=300)
+        for target in targets:
+            if not (dest / target).is_file():
+                raise ValueError('selftest make succeeded without output: ' + target)
     if 'riscv' in groups:
         subgroups = ['hwprobe']
         if any('riscv-vector' in c['tests'] for c in cases):

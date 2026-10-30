@@ -32,6 +32,39 @@ class ProtocolError(ValueError):
         self.tests = tests
 
 
+BINDER_TESTS = {
+    'binderfs': ['global.binderfs_stress', 'global.binderfs_test_privileged',
+                 'global.binderfs_test_unprivileged'],
+    'binder-ipc': ['binder_ipc.concurrent_clients',
+                   'binder_ipc.malformed_transactions_and_recovery',
+                   'binder_ipc.object_handle_and_death_notification',
+                   'binder_ipc.file_descriptor_transfer',
+                   'binder_ipc.oneway_ordering',
+                   'binder_ipc.synchronous_payload_boundaries',
+                   'binder_ipc.context_manager_isolation',
+                   'binder_ipc.version_and_invalid_ioctl'],
+}
+
+
+def binder_tap(output, name):
+    """Require all named Binder tests; exit zero and partial TAP are insufficient."""
+    expected = BINDER_TESTS[name]
+    lines = output.splitlines()
+    plans = [line for line in lines if re.match(r'^1\.\.', line)]
+    passes = re.findall(r'^ok (\d+) (\S+)$', output, re.M)
+    totals = (f'# Totals: pass:{len(expected)} fail:0 xfail:0 xpass:0 '
+              'skip:0 error:0')
+    marker = f'BINDER_CI_PASS {name} tests={len(expected)}'
+    if (plans != [f'1..{len(expected)}'] or
+            [number for number, _ in passes] != [str(i + 1) for i in range(len(expected))] or
+            sorted(test for _, test in passes) != sorted(expected) or
+            lines.count(totals) != 1 or lines.count(marker) != 1 or
+            re.search(r'^\s*(?:not ok\b|Bail out!)|#\s*(?:SKIP|XFAIL|XPASS)\b',
+                      output, re.M | re.I)):
+        raise ValueError('incomplete or failing Binder TAP: ' + name)
+    return [test for _, test in passes]
+
+
 def results(text, nonce, case):
     text = clean(text)
     if FATAL.search(text):
@@ -90,6 +123,11 @@ def results(text, nonce, case):
             else:
                 row['ltp_counts'] = dict(zip(('passed', 'failed', 'broken', 'skipped', 'warnings'),
                                             map(int, summary.groups())))
+        if name in BINDER_TESTS and rc == '0':
+            try:
+                row['tap_tests'] = binder_tap(output, name)
+            except ValueError as error:
+                row.update(status='FAIL', message=str(error))
         rows.append(row)
     if any(r['status'] == 'FAIL' for r in rows):
         raise ProtocolError('; '.join(r['message'] for r in rows if r['status'] == 'FAIL'), rows)

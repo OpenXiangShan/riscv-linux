@@ -1,6 +1,6 @@
 # BOSC Linux CI 全量测试目录与回归记录
 
-当前清单已扩展为 **38 个 case、145 个计划子测试执行项**。
+当前清单已扩展为 **39 个 case、149 个计划子测试执行项**。
 近期 BOSC 场景的静态检查、运行测试及剩余缺口见 [BOSC-COVERAGE.md](BOSC-COVERAGE.md)。
 新增 `kmh-vfio-nvme-s2`、`bosc-vfio-nvme-s2` 的覆盖点、正式 PASS 结果、
 原生 IOMMU MSI 更新修复及完整启动命令见 [VFIO-NVME-S2.md](VFIO-NVME-S2.md)。
@@ -11,6 +11,18 @@
 以及本轮实际启动参数和结果。测试点以 `guest/test.sh`、`guest/inner-test.sh`、
 `checks.py`、各 selftest 及对应 helper 的实现为准。
 **case 数不等于 selftest 内部断言数。**
+
+## Binder
+
+| Case | 平台 | 计划检查 | PASS 条件 |
+| --- | --- | --- | --- |
+| `kmh-binder-2` | `xiangshan-kunminghu`，仓库 `kmh-v2-2core`，2 核 | `boot`、`thp-default`、`binderfs`、`binder-ipc` | 当前源码静态编译的两个程序分别产生 3/3 和 8/8 个指定 TAP PASS；无 SKIP、缺项、重复编号或失败；nonce、shell challenge、PMEM 证据和正常 QEMU 退出均通过。 |
+
+`binder` 为 MR/full 共用分组。单个程序超时 300 秒，case 超时 900 秒。
+TAP 日志保存在 `results/kmh-binder-2/evidence/{binderfs,binder-ipc}.tap`。
+新增 IPC 覆盖接口错误、manager 隔离、同步数据边界、单向顺序、FD 双向传递、
+对象与死亡通知、非法事务后的恢复，以及 4 个客户端各 64 次请求。
+以下历史全量回归记录不包含本次新增 Binder case。
 
 ## KMH 多段式 autotest
 

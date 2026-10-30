@@ -211,6 +211,25 @@
       ]
     },
     {
+      "id": "kmh-binder-2",
+      "dt": "kmh-v2-2core",
+      "cpus": 2,
+      "tests": [
+        "boot",
+        "thp-default",
+        "binderfs",
+        "binder-ipc"
+      ],
+      "group": "binder",
+      "tier": "mr",
+      "timeout": 900,
+      "child_timeout": 300,
+      "assets": [
+        "rootfs"
+      ],
+      "machine": "kmh"
+    },
+    {
       "id": "kmh-autotest-host",
       "dt": "kmh-v2-2core",
       "cpus": 2,

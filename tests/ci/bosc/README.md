@@ -124,9 +124,9 @@ adding these files. Configure a trusted x86-64 Shell Runner with tags x86_64,
 tcg and bosc-ci and provision CROSS_COMPILE and the read-only download/SSH
 credentials through the execution environment.
 
-One build job supplies the verified bundle to ten functional test jobs:
-boot, mm, crypto, riscv, kvm, genirq, virtio-iommu, native-iommu, autotest
-and pcie. Each job
+One build job supplies the verified bundle to eleven functional test jobs:
+boot, mm, binder, crypto, riscv, kvm, genirq, virtio-iommu, native-iommu,
+autotest and pcie. Each job
 runs only selected cases in its group, writes its own JUnit report and fails
 when one of those cases fails. A group with no selected cases reports
 NOT_SELECTED without starting QEMU. The final report job collects every group
@@ -154,6 +154,36 @@ contain complete raw UART/QEMU logs, commands, input hashes, JSON/Markdown and
 JUnit. Workload/rootfs disk images are not sent to GitLab as artifacts. Set
 LINUX_CI_LIVE_LOG_KIB (0..2048, default 1024) to cap the live job trace; the raw
 artifact logs remain complete.
+
+## Binder coverage
+
+The `binder` group runs `kmh-binder-2` on the repository `kmh-v2-2core` DTB.
+It builds `binderfs_test` and `binder_ipc_test` statically from the checked-out
+Linux source and its exported UAPI headers, and packages them under
+`bundle/tests/binder`. It does not use RPM selftests or a prebuilt misc image.
+The host Image uses the Binder and binderfs options in `xiangshan.config`.
+
+The case runs boot/THP checks, all three upstream binderfs tests, and all eight
+IPC tests. IPC coverage includes protocol errors, context-manager isolation,
+synchronous payload boundaries, ordered one-way messages, memfd transfer,
+object handles/death notifications, rejected transactions followed by healthy
+calls, and four independent clients. Each binary has a 300-second child limit;
+the case has a 900-second deadline. The guest raises the FD limit to 4096.
+
+Both the guest and host require complete TAP plans without skips. Host checks
+also require the exact named tests, sequential TAP numbering, zero-failure
+summaries and one completion marker per binary. The synced PMEM workload is
+saved before QEMU exits, and both TAP logs are extracted into the case's
+`evidence/` directory and validated again. Ordinary serial nonce, handoff,
+shell challenge, fatal-log and QEMU-exit checks remain required.
+
+MR changes under `drivers/android/`, `include/uapi/linux/android/` or
+`tools/testing/selftests/filesystems/binderfs/` select Binder plus baseline
+boots. Full pipelines include it as well. Set `LINUX_CI_ONLY=binder`, or run:
+
+~~~sh
+python3 tests/ci/bosc/ci.py all --case kmh-binder-2 --work-dir /absolute/new/binder-ci
+~~~
 
 ## Current convergence policy
 

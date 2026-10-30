@@ -5,6 +5,9 @@ import uuid
 
 GROUPS = {
     'mm/': {'mm'}, 'crypto/': {'crypto'},
+    'drivers/android/': {'binder'},
+    'include/uapi/linux/android/': {'binder'},
+    'tools/testing/selftests/filesystems/binderfs/': {'binder'},
     'arch/riscv/kvm/': {'kvm', 'genirq', 'virtio-iommu', 'native-iommu'},
     'drivers/virtio/virtio_genirq': {'genirq', 'virtio-iommu'},
     'drivers/virtio/virtio_iommu': {'virtio-iommu'},

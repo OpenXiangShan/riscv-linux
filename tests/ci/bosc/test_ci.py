@@ -607,6 +607,83 @@ class Protocol(unittest.TestCase):
         self.assertEqual(results(log, self.nonce, self.case)[1]['status'], 'PASS_WITH_SKIPS')
 
 
+
+class BinderProtocol(unittest.TestCase):
+    def tap(self, name):
+        from checks import BINDER_TESTS
+        tests = BINDER_TESTS[name]
+        return ('TAP version 13\n' + f'1..{len(tests)}\n' +
+                ''.join(f'ok {i + 1} {test}\n' for i, test in enumerate(tests)) +
+                f'# Totals: pass:{len(tests)} fail:0 xfail:0 xpass:0 skip:0 error:0\n' +
+                f'BINDER_CI_PASS {name} tests={len(tests)}\n')
+
+    def log(self, taps=None, rc=0):
+        taps = taps or {}
+        body = '\nCI_BEGIN abcdef unit\nCI_RESULT abcdef boot 0\n'
+        for name in ('binderfs', 'binder-ipc'):
+            body += taps.get(name, self.tap(name))
+            body += f'CI_RESULT abcdef {name} {rc}\n'
+        return body + f'CI_END abcdef unit {int(rc != 0)}\n'
+
+    def test_complete_suites(self):
+        case = {'id': 'unit', 'tests': ['boot', 'binderfs', 'binder-ipc']}
+        rows = results(self.log(), 'abcdef', case)
+        self.assertEqual([row['status'] for row in rows], ['PASS'] * 3)
+        self.assertEqual([len(row['tap_tests']) for row in rows[1:]], [3, 8])
+
+    def test_binder_requires_complete_named_tap(self):
+        from checks import BINDER_TESTS
+        case = {'id': 'unit', 'tests': ['boot', 'binderfs', 'binder-ipc']}
+        for name, names in BINDER_TESTS.items():
+            good = self.tap(name)
+            first = f'ok 1 {names[0]}\n'
+            marker = f'BINDER_CI_PASS {name} tests={len(names)}\n'
+            invalid = {
+                'empty': '',
+                'skip': good.replace(first, first.rstrip() + ' # SKIP missing\n'),
+                'failure': good.replace(first, 'not ' + first),
+                'missing': good.replace(first, ''),
+                'duplicate': good.replace(first, first * 2),
+                'wrong-name': good.replace(names[0], 'unrelated.test'),
+                'wrong-number': good.replace(first, first.replace('ok 1 ', 'ok 2 ')),
+                'no-plan': good.replace(f'1..{len(names)}\n', ''),
+                'wrong-plan': good.replace(f'1..{len(names)}\n', '1..0 # SKIP unavailable\n'),
+                'duplicate-plan': good + f'1..{len(names)}\n',
+                'missing-marker': good.replace(marker, ''),
+                'duplicate-marker': good + marker,
+                'bad-summary': good.replace('skip:0', 'skip:1'),
+                'no-summary': '\n'.join(line for line in good.splitlines()
+                                        if not line.startswith('# Totals:')) + '\n',
+                'bailout': good + 'Bail out! child unavailable\n',
+            }
+            for reason, tap in invalid.items():
+                with self.subTest(suite=name, reason=reason), self.assertRaises(ValueError):
+                    results(self.log({name: tap}), 'abcdef', case)
+
+    def test_nonzero_exit_is_failure_even_with_complete_tap(self):
+        case = {'id': 'unit', 'tests': ['boot', 'binderfs', 'binder-ipc']}
+        for rc in (1, 4, 124, 137):
+            with self.subTest(rc=rc), self.assertRaises(ValueError):
+                results(self.log(rc=rc), 'abcdef', case)
+
+    def test_binder_impact_and_group_selection(self):
+        for path in ('drivers/android/binder.c', 'drivers/android/binder_alloc.c',
+                     'include/uapi/linux/android/binder.h',
+                     'tools/testing/selftests/filesystems/binderfs/binder_ipc_test.c'):
+            with self.subTest(path=path):
+                self.assertEqual(impact([path]), {'boot', 'binder'})
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {'CI': 'true'}, clear=True), \
+             patch('selection.changed_paths', return_value=['drivers/android/binder.c']):
+            data = select(Path(tmp), base='base')
+        self.assertEqual(set(data['selected']), {'kmh-boot-1', 'kmh-boot-16',
+                                               'bosc-boot-1', 'bosc-boot-16', 'kmh-binder-2'})
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {'CI': 'true', 'LINUX_CI_ONLY': 'binder'}, clear=True):
+            data = select(Path(tmp))
+        self.assertEqual(data['selected'], ['kmh-binder-2'])
+
+
 class LtpCompatibility(unittest.TestCase):
     def test_exact_algorithm_adaptation(self):
         old = b'pcrypt(authenc(hmac(sha256-generic),cbc(aes-generic)))\0'

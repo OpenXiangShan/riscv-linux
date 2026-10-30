@@ -1,0 +1,43 @@
+Binder filesystem and IPC selftests
+==================================
+
+Prerequisites: CONFIG_ANDROID_BINDER_IPC=y, CONFIG_ANDROID_BINDERFS=y,
+CONFIG_USER_NS=y, CONFIG_UNIX=y and CONFIG_MEMFD_CREATE=y. Run as root with
+permission to create mount and user namespaces. A descriptor limit of at least
+4096 is recommended for the existing binderfs_stress test.
+
+Build from the kernel root, using headers from the same source checkout:
+
+  make ARCH=riscv headers_install INSTALL_HDR_PATH=/absolute/output/headers
+  mkdir -p /absolute/output/bin
+  make -C tools/testing/selftests/filesystems/binderfs ARCH=riscv \
+      CROSS_COMPILE=riscv64-linux-gnu- OUTPUT=/absolute/output/bin \
+      KHDR_INCLUDES='-isystem /absolute/output/headers/include' \
+      USERCFLAGS='-O2 -g -Wall' USERLDFLAGS=-static
+
+Run both binaries on the target:
+
+  ulimit -n 4096
+  ./binderfs_test
+  ./binder_ipc_test
+
+binderfs_test retains its three existing filesystem and lifecycle tests.
+binder_ipc_test adds eight tests of the C Binder driver's public ABI:
+
+  - Protocol version and rejection of unknown ioctls.
+  - Context-manager exclusivity within a device and isolation between devices.
+  - Exact synchronous replies for empty, page-boundary and 64-KiB payloads,
+    repeated to exercise buffer reclamation.
+  - Ordered delivery of 64 one-way transactions to the same node.
+  - A memfd transferred in both directions, verifying file identity, CLOEXEC
+    and content changes. The descriptor is created after the server fork.
+  - Exporting and calling an object handle, requesting its death notification,
+    checking the cookie, acknowledging it and checking BR_DEAD_REPLY afterward.
+  - Rejection of malformed handles and offset tables with successful valid
+    transactions after every failure.
+  - Four independent client processes, each checking 64 request/reply pairs.
+
+These tests use only Binder ioctls and binderfs; no Android framework, service
+manager or userspace Binder library is needed. Each IPC test creates its own
+mount namespace and devices, cleans up child processes and has a 120-second
+harness timeout. Binder read waits also have a ten-second deadline.

@@ -185,6 +185,8 @@ def run_case(work, directory, case, rootfs, console, assets=None):
     text = ''
     start = time.monotonic()
     probe = uuid.uuid4().hex
+    save_evidence = (case.get('inner') or case.get('autotest') or
+                     'virtio-iommu-s1' in case['tests'] or case['group'] == 'binder')
     sent = False
     pending = ''
     with tempfile.TemporaryDirectory(prefix='linux-ci-qemu-') as temp:
@@ -234,7 +236,7 @@ def run_case(work, directory, case, rootfs, console, assets=None):
                         if 'QMP' not in json.loads(stream.readline()):
                             raise ValueError('missing QMP greeting')
                         qmp_command(qmp, stream, 'qmp_capabilities')
-                        if case.get('inner') or case.get('autotest') or 'virtio-iommu-s1' in case['tests']:
+                        if save_evidence:
                             # Loader-backed PMEM is RAM: guest writes do not update
                             # the input ext4 file. Save the synced RAM filesystem.
                             qmp_command(qmp, stream, 'stop')
@@ -253,7 +255,7 @@ def run_case(work, directory, case, rootfs, console, assets=None):
                 if case.get('disk'):
                     run_logged(['e2fsck', '-fn', directory / 'blk.ext4'],
                                directory / 'blk-final-e2fsck.log', timeout=60)
-                if case.get('inner') or case.get('autotest') or 'virtio-iommu-s1' in case['tests']:
+                if save_evidence:
                     run_logged(['debugfs', '-R', f'rdump /evidence {directory}', directory / 'workload-final.ext4'],
                                directory / 'evidence-extract.log', timeout=60)
                     files = {str(p.relative_to(directory)): sha256(p)
@@ -261,6 +263,10 @@ def run_case(work, directory, case, rootfs, console, assets=None):
                     if not files:
                         raise ValueError('missing guest evidence after PMEM extraction')
                     write_json(directory / 'guest-evidence.json', files)
+                    if case['group'] == 'binder':
+                        from checks import binder_tap
+                        for name in ('binderfs', 'binder-ipc'):
+                            binder_tap((directory / 'evidence' / (name + '.tap')).read_text(), name)
                 boot_handoff(text)
                 tests = results(text, nonce, case)
                 if case.get('autotest'):

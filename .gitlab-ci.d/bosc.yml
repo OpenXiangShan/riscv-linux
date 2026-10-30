@@ -78,6 +78,11 @@ test:mm:
   variables:
     LINUX_CI_GROUP: mm
 
+test:binder:
+  extends: .test
+  variables:
+    LINUX_CI_GROUP: binder
+
 test:crypto:
   extends: .test
   variables:
@@ -126,6 +131,7 @@ report:
     - build
     - "test:boot"
     - "test:mm"
+    - "test:binder"
     - "test:crypto"
     - "test:riscv"
     - "test:kvm"
