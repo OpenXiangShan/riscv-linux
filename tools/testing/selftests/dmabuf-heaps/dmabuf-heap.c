@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
@@ -137,7 +138,12 @@ static int dmabuf_sync(int fd, int start_stop)
 		.flags = start_stop | DMA_BUF_SYNC_RW,
 	};
 
-	return ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+	int ret;
+
+	do {
+		ret = ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+	} while (ret < 0 && (errno == EINTR || errno == EAGAIN));
+	return ret;
 }
 
 #define ONE_MEG (1024 * 1024)
@@ -155,7 +161,7 @@ static void test_alloc_and_import(char *heap_name)
 	ret = dmabuf_heap_alloc(heap_fd, ONE_MEG, 0, &dmabuf_fd);
 	if (ret) {
 		ksft_test_result_fail("FAIL (Allocation Failed!) %d\n", ret);
-		return;
+		goto close_and_return;
 	}
 
 	/* mmap and write a simple pattern */
@@ -165,10 +171,12 @@ static void test_alloc_and_import(char *heap_name)
 		goto close_and_return;
 	}
 
-	dmabuf_sync(dmabuf_fd, DMA_BUF_SYNC_START);
+	if (dmabuf_sync(dmabuf_fd, DMA_BUF_SYNC_START))
+		goto out;
 	memset(p, 1, ONE_MEG / 2);
 	memset((char *)p + ONE_MEG / 2, 0, ONE_MEG / 2);
-	dmabuf_sync(dmabuf_fd, DMA_BUF_SYNC_END);
+	if (dmabuf_sync(dmabuf_fd, DMA_BUF_SYNC_END))
+		goto out;
 
 	importer_fd = open_vgem();
 	if (importer_fd < 0) {
@@ -191,94 +199,79 @@ static void test_alloc_and_import(char *heap_name)
 		goto out;
 	}
 
-	close_handle(importer_fd, handle);
 	ksft_test_result_pass("%s dmabuf sync succeeded\n", __func__);
-	return;
+	goto close_and_return;
 
 out:
 	ksft_test_result_fail("%s dmabuf sync failed\n", __func__);
-	munmap(p, ONE_MEG);
-	close(importer_fd);
-
 close_and_return:
-	close(dmabuf_fd);
+	if (p && p != MAP_FAILED)
+		munmap(p, ONE_MEG);
+	if (importer_fd >= 0) {
+		if (handle)
+			close_handle(importer_fd, handle);
+		close(importer_fd);
+	}
+	if (dmabuf_fd >= 0)
+		close(dmabuf_fd);
 	close(heap_fd);
 }
 
 static void test_alloc_zeroed(char *heap_name, size_t size)
 {
-	int heap_fd = -1, dmabuf_fd[32];
-	int i, j, k, ret;
-	void *p = NULL;
-	char *c;
+	int heap_fd = dmabuf_heap_open(heap_name);
+	int fds[32];
+	int phase, i, k;
+	bool ok;
 
-	ksft_print_msg("Testing alloced %ldk buffers are zeroed:\n", size / 1024);
-	heap_fd = dmabuf_heap_open(heap_name);
+	ksft_print_msg("Testing alloced %zuk buffers are zeroed:\n", size / 1024);
+	for (phase = 0; phase < 2; phase++) {
+		ok = true;
+		for (i = 0; i < 32; i++)
+			fds[i] = -1;
+		for (i = 0; i < 32; i++) {
+			unsigned char *p;
+			size_t j;
 
-	/* Allocate and fill a bunch of buffers */
-	for (i = 0; i < 32; i++) {
-		ret = dmabuf_heap_alloc(heap_fd, size, 0, &dmabuf_fd[i]);
-		if (ret) {
-			ksft_test_result_fail("FAIL (Allocation (%i) failed) %d\n", i, ret);
-			goto close_and_return;
-		}
-
-		/* mmap and fill with simple pattern */
-		p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, dmabuf_fd[i], 0);
-		if (p == MAP_FAILED) {
-			ksft_test_result_fail("FAIL (mmap() failed!): %s\n", strerror(errno));
-			goto close_and_return;
-		}
-
-		dmabuf_sync(dmabuf_fd[i], DMA_BUF_SYNC_START);
-		memset(p, 0xff, size);
-		dmabuf_sync(dmabuf_fd[i], DMA_BUF_SYNC_END);
-		munmap(p, size);
-	}
-	/* close them all */
-	for (i = 0; i < 32; i++)
-		close(dmabuf_fd[i]);
-	ksft_test_result_pass("Allocate and fill a bunch of buffers\n");
-
-	/* Allocate and validate all buffers are zeroed */
-	for (i = 0; i < 32; i++) {
-		ret = dmabuf_heap_alloc(heap_fd, size, 0, &dmabuf_fd[i]);
-		if (ret < 0) {
-			ksft_test_result_fail("FAIL (Allocation (%i) failed) %d\n", i, ret);
-			goto close_and_return;
-		}
-
-		/* mmap and validate everything is zero */
-		p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, dmabuf_fd[i], 0);
-		if (p == MAP_FAILED) {
-			ksft_test_result_fail("FAIL (mmap() failed!): %s\n", strerror(errno));
-			goto close_and_return;
-		}
-
-		dmabuf_sync(dmabuf_fd[i], DMA_BUF_SYNC_START);
-		c = (char *)p;
-		for (j = 0; j < size; j++) {
-			if (c[j] != 0) {
-				ksft_print_msg("FAIL (Allocated buffer not zeroed @ %i)\n", j);
-				dmabuf_sync(dmabuf_fd[i], DMA_BUF_SYNC_END);
-				munmap(p, size);
-				goto out;
+			if (dmabuf_heap_alloc(heap_fd, size, 0, &fds[i])) {
+				ok = false;
+				break;
 			}
+			p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fds[i], 0);
+			if (p == MAP_FAILED) {
+				ok = false;
+				break;
+			}
+			if (dmabuf_sync(fds[i], DMA_BUF_SYNC_START)) {
+				munmap(p, size);
+				ok = false;
+				break;
+			}
+			if (!phase) {
+				memset(p, 0xff, size);
+			} else {
+				for (j = 0; j < size; j++) {
+					if (p[j]) {
+						ksft_print_msg("Nonzero buffer %d at %zu\n", i, j);
+						ok = false;
+						break;
+					}
+				}
+			}
+			if (dmabuf_sync(fds[i], DMA_BUF_SYNC_END))
+				ok = false;
+			munmap(p, size);
+			if (!ok)
+				break;
 		}
-		dmabuf_sync(dmabuf_fd[i], DMA_BUF_SYNC_END);
-		munmap(p, size);
+		for (k = 0; k < 32; k++)
+			if (fds[k] >= 0)
+				close(fds[k]);
+		ksft_test_result(ok, "%s\n", phase ?
+				 "Allocate and validate all buffers are zeroed" :
+				 "Allocate and fill a bunch of buffers");
 	}
-
-out:
-	ksft_test_result(i == 32, "Allocate and validate all buffers are zeroed\n");
-
-close_and_return:
-	/* close them all */
-	for (k = 0; k < i; k++)
-		close(dmabuf_fd[k]);
-
 	close(heap_fd);
-	return;
 }
 
 /* Test the ioctl version compatibility w/ a smaller structure then expected */
@@ -358,6 +351,7 @@ static void test_alloc_compat(char *heap_name)
 		close(dmabuf_fd);
 	ksft_test_result(!ret, "dmabuf_heap_alloc_older\n");
 
+	dmabuf_fd = -1;
 	ksft_print_msg("Testing (theoretical) newer alloc compat:\n");
 	ret = dmabuf_heap_alloc_newer(heap_fd, ONE_MEG, 0, &dmabuf_fd);
 	if (dmabuf_fd >= 0)
@@ -404,6 +398,7 @@ static int numer_of_heaps(void)
 		heaps++;
 	}
 
+	closedir(d);
 	return heaps;
 }
 

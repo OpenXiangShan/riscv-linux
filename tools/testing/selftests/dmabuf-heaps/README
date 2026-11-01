@@ -1,0 +1,45 @@
+DMA-BUF heap and CPU sharing selftests
+====================================
+
+The original dmabuf-heap program runs 11 tests per available heap. Enable the
+system and CMA heaps, with enough CMA memory for 32 simultaneous 1-MiB
+allocations, and load vgem to cover the PRIME import test without skips.
+
+The dmabuf_cpu_test program adds 25 tests using system heap, default CMA heap
+and udmabuf. It requires four CPUs in its allowed affinity mask. Defaults are
+1024 rounds, seed 7 and the first four allowed CPUs. Override with:
+
+  DMABUF_CPUS=0,1,2,3 DMABUF_ROUNDS=1024 DMABUF_SEED=7 ./dmabuf_cpu_test
+
+Each of the three backends runs eight scenarios:
+
+  alias_visibility       Four distinct mappings, changing writer and exact reads
+  producer_consumer      Release/acquire ownership on two CPUs
+  four_cpu_relay         Ordered four-CPU data verification and update
+  parallel_regions       Disjoint page regions and interleaved bytes
+  same_cacheline_words   Four distinct aligned atomic words in one cache line
+  atomic_contention      64-bit CAS and 32-bit atomic-add exact totals
+  fd_lifetime            SCM_RIGHTS after fork; retained mappings and FD closure
+  mapping_tlb            Replace mappings and permissions while workers pause
+
+udmabuf.list_segments exports four non-contiguous segments from two memfds,
+then checks ordered aliases and writes through both views on different CPUs.
+Control barriers and ownership counters use ordinary memory, not PFN-mapped
+DMA buffers. Test data has no unsynchronized conflicting non-atomic accesses.
+DMA_BUF_IOCTL_SYNC brackets CPU access but is not a lock. The atomic scenarios
+use aligned lock-free atomics on the normal cacheable RAM buffers.
+
+All scenarios run in separate process groups with 120-second per-test limits.
+The result includes per-worker CPU and round evidence. Do not infer a physical
+cache-coherence or timing result from a QEMU pass: QEMU tests software behavior.
+The same static binaries can be run on real CPUs for separate validation.
+
+Build with UAPI headers from the tested kernel, target static libraries and
+pthread support. Examples from the Linux source root:
+
+  make ARCH=riscv headers_install INSTALL_HDR_PATH=/absolute/build/headers
+  mkdir -p /absolute/build/bin
+  make -C tools/testing/selftests/dmabuf-heaps ARCH=riscv \
+      CROSS_COMPILE=riscv64-linux-gnu- OUTPUT=/absolute/build/bin \
+      KHDR_INCLUDES='-isystem /absolute/build/headers/include' \
+      USERLDFLAGS=-static

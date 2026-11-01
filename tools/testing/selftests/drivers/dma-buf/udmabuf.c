@@ -59,7 +59,7 @@ static int create_udmabuf_list(int devfd, int memfd, off64_t memfd_size)
 	struct udmabuf_create_list *list;
 	int ubuf_fd, i;
 
-	list = malloc(sizeof(struct udmabuf_create_list) +
+	list = calloc(1, sizeof(struct udmabuf_create_list) +
 		      sizeof(struct udmabuf_create_item) * NUM_ENTRIES);
 	if (!list) {
 		ksft_print_msg("%s: [FAIL, udmabuf-malloc]\n", TEST_PREFIX);
@@ -174,9 +174,10 @@ int main(int argc, char *argv[])
 	create.offset = getpagesize()/2;
 	create.size   = getpagesize();
 	buf = ioctl(devfd, UDMABUF_CREATE, &create);
-	if (buf >= 0)
+	if (buf >= 0) {
+		close(buf);
 		ksft_test_result_fail("%s: [FAIL,test-1]\n", TEST_PREFIX);
-	else
+	} else
 		ksft_test_result_pass("%s: [PASS,test-1]\n", TEST_PREFIX);
 
 	/* should fail (size not multiple of page) */
@@ -184,9 +185,10 @@ int main(int argc, char *argv[])
 	create.offset = 0;
 	create.size   = getpagesize()/2;
 	buf = ioctl(devfd, UDMABUF_CREATE, &create);
-	if (buf >= 0)
+	if (buf >= 0) {
+		close(buf);
 		ksft_test_result_fail("%s: [FAIL,test-2]\n", TEST_PREFIX);
-	else
+	} else
 		ksft_test_result_pass("%s: [PASS,test-2]\n", TEST_PREFIX);
 
 	/* should fail (not memfd) */
@@ -194,9 +196,10 @@ int main(int argc, char *argv[])
 	create.offset = 0;
 	create.size   = size;
 	buf = ioctl(devfd, UDMABUF_CREATE, &create);
-	if (buf >= 0)
+	if (buf >= 0) {
+		close(buf);
 		ksft_test_result_fail("%s: [FAIL,test-3]\n", TEST_PREFIX);
-	else
+	} else
 		ksft_test_result_pass("%s: [PASS,test-3]\n", TEST_PREFIX);
 
 	/* should work */
@@ -271,7 +274,5 @@ int main(int argc, char *argv[])
 	close(devfd);
 
 	ksft_print_msg("%s: ok\n", TEST_PREFIX);
-	ksft_print_cnts();
-
-	return 0;
+	ksft_finished();
 }
