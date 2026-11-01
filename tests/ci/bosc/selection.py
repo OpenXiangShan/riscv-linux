@@ -5,6 +5,16 @@ import uuid
 
 GROUPS = {
     'mm/': {'mm'}, 'crypto/': {'crypto'},
+    'drivers/dma-buf/': {'dmabuf'},
+    'drivers/gpu/drm/vgem/': {'dmabuf'},
+    'include/uapi/linux/dma-buf.h': {'dmabuf'},
+    'include/uapi/linux/dma-heap.h': {'dmabuf'},
+    'include/uapi/linux/udmabuf.h': {'dmabuf'},
+    'include/linux/dma-buf.h': {'dmabuf'},
+    'include/linux/dma-fence': {'dmabuf'},
+    'include/linux/dma-resv.h': {'dmabuf'},
+    'tools/testing/selftests/dmabuf-heaps/': {'dmabuf'},
+    'tools/testing/selftests/drivers/dma-buf/': {'dmabuf'},
     'drivers/android/': {'binder'},
     'include/uapi/linux/android/': {'binder'},
     'tools/testing/selftests/filesystems/binderfs/': {'binder'},

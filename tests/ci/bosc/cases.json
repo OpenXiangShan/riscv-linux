@@ -211,6 +211,19 @@
       ]
     },
     {
+      "id": "kmh-dmabuf-4",
+      "dt": "kmh-v2-4core",
+      "cpus": 4,
+      "tests": ["boot", "thp-default", "dmabuf-heaps", "dmabuf-udmabuf", "dmabuf-kernel", "dmabuf-cpu"],
+      "group": "dmabuf",
+      "tier": "mr",
+      "timeout": 1800,
+      "child_timeout": 600,
+      "tcg_thread": "multi",
+      "assets": ["rootfs"],
+      "machine": "kmh"
+    },
+    {
       "id": "kmh-binder-2",
       "dt": "kmh-v2-2core",
       "cpus": 2,

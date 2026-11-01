@@ -1,6 +1,6 @@
 # BOSC Linux CI 全量测试目录与回归记录
 
-当前清单已扩展为 **39 个 case、149 个计划子测试执行项**。
+当前清单已扩展为 **40 个 case、155 个计划子测试执行项**。
 近期 BOSC 场景的静态检查、运行测试及剩余缺口见 [BOSC-COVERAGE.md](BOSC-COVERAGE.md)。
 新增 `kmh-vfio-nvme-s2`、`bosc-vfio-nvme-s2` 的覆盖点、正式 PASS 结果、
 原生 IOMMU MSI 更新修复及完整启动命令见 [VFIO-NVME-S2.md](VFIO-NVME-S2.md)。
@@ -11,6 +11,15 @@
 以及本轮实际启动参数和结果。测试点以 `guest/test.sh`、`guest/inner-test.sh`、
 `checks.py`、各 selftest 及对应 helper 的实现为准。
 **case 数不等于 selftest 内部断言数。**
+
+## DMA-BUF
+
+`kmh-dmabuf-4` uses four Kunminghu CPUs and explicit TCG multithreading. Six
+planned checks are boot, THP default, DMA heaps, udmabuf, kernel synchronization
+selftests and CPU sharing. Require 11 TAP passes per heap, 7 udmabuf passes,
+5 kernel groups/53 subtest invocations and 25 CPU passes, with no skips.
+Worker records must show the configured CPU/rounds for every scenario. Saved
+PMEM logs are rechecked after QEMU exits. This is functional emulation coverage.
 
 ## Binder
 

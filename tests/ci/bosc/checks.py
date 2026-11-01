@@ -123,6 +123,15 @@ def results(text, nonce, case):
             else:
                 row['ltp_counts'] = dict(zip(('passed', 'failed', 'broken', 'skipped', 'warnings'),
                                             map(int, summary.groups())))
+        if name.startswith('dmabuf-') and rc == '0':
+            try:
+                from guest.dmabuf_check import check
+                row['subtests'] = check(name[len('dmabuf-'):], output)
+                marker = f'DMABUF_CI_PASS {name[len("dmabuf-"):]} tests={len(row["subtests"])}'
+                if output.splitlines().count(marker) != 1:
+                    raise ValueError('missing/duplicate dma-buf suite marker')
+            except ValueError as error:
+                row.update(status='FAIL', message=str(error))
         if name in BINDER_TESTS and rc == '0':
             try:
                 row['tap_tests'] = binder_tap(output, name)

@@ -1,7 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -uo pipefail
+set -a
 source /opt/case.env
+set +a
 [[ "$1" == "$CI_NONCE" ]] || exit 1
 mkdir -p /lib/modules
 mount --bind /opt/modules/host/lib/modules /lib/modules || exit 1

@@ -124,8 +124,8 @@ adding these files. Configure a trusted x86-64 Shell Runner with tags x86_64,
 tcg and bosc-ci and provision CROSS_COMPILE and the read-only download/SSH
 credentials through the execution environment.
 
-One build job supplies the verified bundle to eleven functional test jobs:
-boot, mm, binder, crypto, riscv, kvm, genirq, virtio-iommu, native-iommu,
+One build job supplies the verified bundle to twelve functional test jobs:
+boot, mm, binder, dmabuf, crypto, riscv, kvm, genirq, virtio-iommu, native-iommu,
 autotest and pcie. Each job
 runs only selected cases in its group, writes its own JUnit report and fails
 when one of those cases fails. A group with no selected cases reports
@@ -154,6 +154,32 @@ contain complete raw UART/QEMU logs, commands, input hashes, JSON/Markdown and
 JUnit. Workload/rootfs disk images are not sent to GitLab as artifacts. Set
 LINUX_CI_LIVE_LOG_KIB (0..2048, default 1024) to cap the live job trace; the raw
 artifact logs remain complete.
+
+## DMA-BUF coverage
+
+The `dmabuf` group runs `kmh-dmabuf-4` with the repository four-core Kunminghu
+DTB and explicit `tcg,thread=multi`. Host xiangshan.config enables system/CMA
+heaps and udmabuf; current vgem and dmabuf_selftests modules are packaged with
+the matching host release. The CMA pool is 128 MiB so the original 32-buffer
+zeroing test retains its 1-MiB allocation size.
+
+The case checks boot/THP, 11 tests per available heap (including vgem import),
+all seven udmabuf tests, all five kernel dma-fence/reservation selftest groups,
+and 25 CPU sharing tests across system/CMA/udmabuf. udmabuf's hugepage tests
+reserve 1024 2-MiB hugepages temporarily and restore the original pool on exit.
+The CPU test uses CPUs 0..3, 1024 rounds and seed 7, with exact worker evidence.
+Child suites have 600-second limits and the full case has an 1800-second limit.
+
+Both serial output and logs extracted from synced PMEM must satisfy strict
+plans, identities, counts, no-skips and completion markers. Kernel module
+initialization/unload and all 53 internal subtest invocations must complete.
+CPU tests exercise normal RAM mappings and synchronization; QEMU acceptance
+does not establish hardware cache coherence or microarchitecture timing.
+
+Use `LINUX_CI_ONLY=dmabuf`, or select `--case kmh-dmabuf-4` with the standard
+`ci.py all` entrypoint. Driver, UAPI and the two selftest-directory changes
+select the MR case automatically. Reusable misc packaging is separate under
+`workload-builder/packages/dmabuf-selftests`, with `trigger.info.linux_dmabuf`.
 
 ## Binder coverage
 

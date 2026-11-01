@@ -78,6 +78,11 @@ test:mm:
   variables:
     LINUX_CI_GROUP: mm
 
+test:dmabuf:
+  extends: .test
+  variables:
+    LINUX_CI_GROUP: dmabuf
+
 test:binder:
   extends: .test
   variables:
@@ -131,6 +136,7 @@ report:
     - build
     - "test:boot"
     - "test:mm"
+    - "test:dmabuf"
     - "test:binder"
     - "test:crypto"
     - "test:riscv"

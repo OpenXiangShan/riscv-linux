@@ -929,5 +929,97 @@ class Artifacts(unittest.TestCase):
                 self.assertEqual(stat.read_text().split()[2], 'Z')
 
 
+class DmabufProtocol(unittest.TestCase):
+    def test_impact_and_acceleration(self):
+        from common import catalog
+        from runner import command
+        for path in ('drivers/dma-buf/dma-buf.c', 'include/uapi/linux/udmabuf.h',
+                     'tools/testing/selftests/dmabuf-heaps/dmabuf_cpu_test.c'):
+            self.assertEqual(impact([path]), {'boot', 'dmabuf'})
+        case = next(c for c in catalog() if c['id'] == 'kmh-dmabuf-4')
+        args = command(Path('/tmp/unit'), Path('/tmp/unit'), case, Path('/tmp/root.ext4'))
+        self.assertEqual(args[args.index('-accel') + 1], 'tcg,thread=multi')
+        self.assertEqual(args[args.index('-smp') + 1], '4')
+
+    def test_cpu_evidence_requires_all_workers(self):
+        from guest.dmabuf_check import BACKENDS, SCENARIOS, CPU_TESTS, check
+        text = 'TAP version 13\n1..25\n'
+        text += '# DMABUF_CPU_CONFIG cpus=0,1,2,3 rounds=1024 seed=7 page_size=4096\n'
+        for backend in BACKENDS:
+            for scenario in SCENARIOS:
+                if scenario == 'fd_lifetime':
+                    text += f'DMABUF_CPU_FD backend={backend} cpus=0,1 transferred=1 mapping_retained=1\n'
+                else:
+                    for cpu in range(4):
+                        text += (f'DMABUF_CPU_WORK backend={backend} scenario={scenario} '
+                                 f'worker={cpu} cpu={cpu} rounds=1024\n')
+        text += 'DMABUF_CPU_LIST segments=4 memfds=2 rounds=1024 cpus=0,1,2,3\n'
+        text += ''.join(f'ok {i+1} {name}\n' for i, name in enumerate(CPU_TESTS))
+        text += '# Totals: pass:25 fail:0 xfail:0 xpass:0 skip:0 error:0\n'
+        self.assertEqual(check('cpu', text), CPU_TESTS)
+        invalid = [text.replace('1..25', '1..24'),
+                   text.replace('ok 1 system.alias_visibility', 'ok 1 other'),
+                   text.replace('worker=3 cpu=3', 'worker=3 cpu=2'),
+                   text.replace('worker=3 cpu=3 rounds=1024\n', ''),
+                   text.replace('ok 1 system.alias_visibility', 'ok 1 system.alias_visibility # SKIP missing'),
+                   text.replace('skip:0', 'skip:1'),
+                   text.replace('transferred=1', 'transferred=0'),
+                   text.replace('segments=4', 'segments=3')]
+        for bad in invalid:
+            with self.assertRaises(ValueError):
+                check('cpu', bad)
+
+    def test_udmabuf_and_kernel_missing_results_fail(self):
+        from guest.dmabuf_check import check
+        text = ('TAP version 13\n1..7\n' + ''.join(
+            f'ok {i} drivers/dma-buf/udmabuf: [PASS,test-{i}]\n' for i in range(1, 8)) +
+            '# Totals: pass:7 fail:0 xfail:0 xpass:0 skip:0 error:0\n')
+        self.assertEqual(len(check('udmabuf', text)), 7)
+        for bad in ('', text.replace('ok 3', 'not ok 3'), text.replace('1..7', '1..0 # SKIP')):
+            with self.assertRaises(ValueError):
+                check('udmabuf', bad)
+        with self.assertRaises(ValueError):
+            check('kernel', 'DMABUF_KERNEL_MODULE_PASS groups=5 subtests=53\n')
+
+    def test_kernel_evidence_survives_serial_normalization(self):
+        from common import SOURCE
+        from checks import protocol_text
+        from guest.dmabuf_check import check
+        import re
+
+        source = SOURCE / 'drivers/dma-buf'
+        groups = ['sanitycheck', 'dma_fence', 'dma_fence_chain', 'dma_fence_unwrap', 'dma_resv']
+        text = ''
+        for group in groups:
+            text += f'dma-buf: Running {group}\n'
+            if group == 'sanitycheck':
+                continue
+            path = source / ('st-' + group.replace('_', '-') + '.c')
+            names = re.findall(r'SUBTEST\((\w+)\)', path.read_text())
+            for _ in range(4 if group == 'dma_resv' else 1):
+                text += ''.join(f'dma-buf: Running {group}/{name}\n' for name in names)
+        marker = 'DMABUF_KERNEL_MODULE_PASS groups=5 subtests=53\n'
+        text += marker
+        self.assertEqual(check('kernel', protocol_text(text)), groups)
+        for bad in (text.replace('dma-buf: Running dma_resv/test_get_fences\n', '', 1),
+                    text.replace(marker, ''), text + marker,
+                    text + 'dma-buf/dma_resv: failed with error -22\n'):
+            with self.assertRaises(ValueError):
+                check('kernel', bad)
+        # Timestamped dmesg copies are intentionally stripped by the UART
+        # parser; collect the saved userspace copy with dmesg --notime.
+        timestamped = ''.join('[ 1.000000] ' + line + '\n' for line in text.splitlines())
+        with self.assertRaises(ValueError):
+            check('kernel', protocol_text(timestamped))
+
+    def test_nonzero_and_missing_suite_evidence_fail(self):
+        case = {'id': 'unit', 'tests': ['dmabuf-cpu']}
+        for rc in (0, 1, 4, 124, 137):
+            text = (f'\nCI_BEGIN n unit\nCI_RESULT n dmabuf-cpu {rc}\n'
+                    f'CI_END n unit {int(rc != 0)}\n')
+            with self.assertRaises(ValueError):
+                results(text, 'n', case)
+
+
 if __name__ == '__main__':
     unittest.main()

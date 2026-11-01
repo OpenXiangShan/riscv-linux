@@ -67,6 +67,8 @@ def workload(work, directory, case, rootfs, assets=None):
            'CI_SKIP_TESTS': ' '.join(case.get('allowed_skips', {})),
            'CI_CAPABILITY_SKIPS': ' '.join(case.get('capability_skips', {})),
            'CI_CHILD_TIMEOUT': str(case.get('child_timeout', 900 if case['tier'] == 'full' else 240))}
+    if case['group'] == 'dmabuf':
+        env.update(DMABUF_ROUNDS='1024', DMABUF_SEED='7', DMABUF_CPUS='0,1,2,3')
     (stage / 'case.env').write_text(''.join(f'{k}={shlex.quote(v)}\n' for k, v in env.items()))
     trigger = directory / 'trigger.info'
     trigger.write_text('[cmd]\nstart_addr: 0x90000000\n[cmd_end]\n[task]\n'
@@ -134,8 +136,9 @@ def command(work, directory, case, rootfs):
     else:
         memory = case.get('memory', '16G')
         qemu_smp = '16,maxcpus=17' if bosc else str(case['cpus'])
+    accelerator = 'tcg' + (',thread=' + case['tcg_thread'] if case.get('tcg_thread') else '')
     args = [str(bundle / 'qemu-system-riscv64'), '-L', str(bundle / 'share/qemu'),
-            '-M', machine, '-accel', 'tcg', '-m', memory, '-smp',
+            '-M', machine, '-accel', accelerator, '-m', memory, '-smp',
             qemu_smp, '-no-reboot',
             '-bios', str(bundle / 'firmware' / case['dt'] / 'fw_jump.bin')]
     if case.get('inner') == 'vfio-nvme-s2':
@@ -186,7 +189,7 @@ def run_case(work, directory, case, rootfs, console, assets=None):
     start = time.monotonic()
     probe = uuid.uuid4().hex
     save_evidence = (case.get('inner') or case.get('autotest') or
-                     'virtio-iommu-s1' in case['tests'] or case['group'] == 'binder')
+                     'virtio-iommu-s1' in case['tests'] or case['group'] in ('binder', 'dmabuf'))
     sent = False
     pending = ''
     with tempfile.TemporaryDirectory(prefix='linux-ci-qemu-') as temp:
@@ -267,6 +270,10 @@ def run_case(work, directory, case, rootfs, console, assets=None):
                         from checks import binder_tap
                         for name in ('binderfs', 'binder-ipc'):
                             binder_tap((directory / 'evidence' / (name + '.tap')).read_text(), name)
+                    if case['group'] == 'dmabuf':
+                        from guest.dmabuf_check import check
+                        for suite in ('heaps', 'udmabuf', 'kernel', 'cpu'):
+                            check(suite, (directory / 'evidence' / ('dmabuf-' + suite + '.log')).read_text())
                 boot_handoff(text)
                 tests = results(text, nonce, case)
                 if case.get('autotest'):

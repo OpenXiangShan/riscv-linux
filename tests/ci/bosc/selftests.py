@@ -48,6 +48,17 @@ def build_tests(work, cases, cross, jobs):
         for target in targets or ['virtio-genirq-test']:
             if not (dest / target).is_file():
                 raise ValueError('selftest make succeeded without output: ' + target)
+    if 'dmabuf' in groups:
+        dest = out / 'dmabuf'
+        dest.mkdir()
+        for suite, targets in [('dmabuf-heaps', ['dmabuf-heap', 'dmabuf_cpu_test']),
+                               ('drivers/dma-buf', ['udmabuf'])]:
+            run_logged(['make', '-C', stage / 'tools/testing/selftests' / suite,
+                        *common, f'OUTPUT={dest}', *[dest / t for t in targets]],
+                       work / 'selftest-logs' / (suite.replace('/', '-') + '.log'), timeout=300)
+            for target in targets:
+                if not (dest / target).is_file():
+                    raise ValueError('selftest make succeeded without output: ' + target)
     if 'binder' in groups:
         dest = out / 'binder'
         dest.mkdir()
