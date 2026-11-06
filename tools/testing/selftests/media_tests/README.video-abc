@@ -1,0 +1,64 @@
+ABC Linux virtio-video acceptance
+================================
+
+video_abc_loopback runs source capture -> A -> encoder -> B -> TX -> host
+VP8 decode -> RX -> C. A, B and C are three distinct pools, each containing
+three DMA-BUF allocations sized from negotiated V4L2 sizeimage. Capture,
+encoding and TX are separate processes; capture owns a dedicated RX thread.
+Two raw-Binder callback channels transfer FD ownership. Every FD installation
+is checked by device/inode identity; session, source sequence, timestamp,
+actual bytesused and pool index are independent metadata fields.
+
+A is returned only after encoder OUTPUT DQBUF. The first A must complete
+before any encoder CAPTURE B is queued. A Binder reply then permits source
+requeue. A separate encoder thread dequeues B, sends it over the second
+Binder hop, and requeues only after TX DQBUF and reply. RX starts with C
+queued before source capture. CPU synchronization brackets C validation;
+C is requeued only after all pixel checks. Stop/drain order preserves every
+submitted frame. Pool indices never identify frames.
+
+The first 128x64 luma pixels contain 128 bits as 8x8 tiles. Zero is 32 and
+one is 224. Four little-endian words are magic 0x41424331, session, source
+frame ID and CRC32 of the first 12 bytes. Identity is extracted from actual
+C pixels, checked against submitted records, and used for an independently
+generated reference. Every Y/U/V plane must have PSNR >=35 dB. YUYV is
+compared byte for byte. Both sizes (320x240, 640x480) run 64 VP8 and 64 raw
+frames. A final 64-frame VP8 run proves restart after injected failures.
+
+Linux tests include RX starvation / bounded TX backpressure, independent
+encoder backpressure and cancel, pending RX streamoff, RX and source unbind,
+TX reset, decoder failure, Binder callback death, encoder exit with a pending
+packet, source restart using the same DMA-BUFs with a new pixel session,
+and poison checking for late DMA after source unbind. The host runner
+additionally stops/resumes the VM during image delivery. Socket-only guest
+modes cover bad ACK, disconnect, timeout and pending cancel. Socket fixtures
+only inject faults; their output cannot establish successful image delivery.
+
+Enable VIDEO_VIRTIO_V10 plus the normal V4L2/VB2 DMA-SG, DMA heaps/CMA,
+Binder and Binderfs facilities. The driver exposes a deliberately restricted
+v10 encoder plus versioned local BOSC capture/TX endpoints. Endpoint names
+come from DT; no application assumes a videoN number. Hardware formats,
+migration, packed rings and video IOMMU attachment are not claimed.
+
+Build a static workload with:
+  workload-builder/packages/virtio-video-abc/build.sh LINUX_SOURCE BUILD_DIR
+
+The dedicated five-input package uses the repository
+bosc/kmh-v2-2core-video-abc.dtb. video_abc_bootstrap switches to the pmem0
+rootfs, mounts the pmem1 workload, checks the trigger loaded at 0x90000000,
+and executes the application. The application emits ABC_LINUX_SUITE_PASS
+only after every selected guest case succeeds. The encoder-only smoke emits
+a separate marker and cannot replace pixel acceptance.
+
+The earlier video_abc_image_test and video_abc_metadata_test remain isolated
+unit tests. They cover negative identity/CRC/length/plane-quality cases and
+message validation; native execution is not a Linux integration result.
+PPM and free-running source drop behavior are not covered by this profile.
+
+Linux-owned CI builds these tests from the current source and registers
+kmh-video-abc-2 in tests/ci/bosc/cases.json. Run it with:
+  python3 tests/ci/bosc/ci.py all --case kmh-video-abc-2 --work-dir /absolute/new/video-ci
+CI and the five-input package share bosc/kmh-v2-2core-video-abc.dtb,
+with 13 GiB ordinary RAM, 512 MiB rootfs PMEM and 2 GiB workload PMEM.
+Use 16 GiB QEMU RAM for this DTB. See tests/ci/bosc/README.md for the
+320-frame acceptance contract and the separate QEMU-owned coverage.

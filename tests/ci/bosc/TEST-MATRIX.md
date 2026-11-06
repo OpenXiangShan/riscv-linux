@@ -1,6 +1,6 @@
 # BOSC Linux CI 全量测试目录与回归记录
 
-当前清单已扩展为 **40 个 case、155 个计划子测试执行项**。
+当前清单已扩展为 **41 个 case、161 个计划子测试执行项**。
 近期 BOSC 场景的静态检查、运行测试及剩余缺口见 [BOSC-COVERAGE.md](BOSC-COVERAGE.md)。
 新增 `kmh-vfio-nvme-s2`、`bosc-vfio-nvme-s2` 的覆盖点、正式 PASS 结果、
 原生 IOMMU MSI 更新修复及完整启动命令见 [VFIO-NVME-S2.md](VFIO-NVME-S2.md)。
@@ -32,6 +32,19 @@ TAP 日志保存在 `results/kmh-binder-2/evidence/{binderfs,binder-ipc}.tap`。
 新增 IPC 覆盖接口错误、manager 隔离、同步数据边界、单向顺序、FD 双向传递、
 对象与死亡通知、非法事务后的恢复，以及 4 个客户端各 64 次请求。
 以下历史全量回归记录不包含本次新增 Binder case。
+
+## Virtio-video v10
+
+| Case | 平台 | 计划检查 | PASS 条件 |
+| --- | --- | --- | --- |
+| `kmh-video-abc-2` | `xiangshan-kunminghu`，仓库 `kmh-v2-2core-video-abc`，2 核 | `boot`、`thp-default`、`video-image`、`video-metadata`、`video-encoder`、`video-abc` | 当前源码构建的图像/元数据负例单测通过；两种尺寸各 64 帧编码 smoke；5 个有序 ABC 场景、320 条真实 RX 像素记录、逐平面 PSNR >=35、YUYV 精确校验、两段 Binder、A 提前归还、全部 11 项故障/背压结果通过；UART 与 PMEM 日志均经 host 复核。 |
+
+`video` 为 MR/full 共用分组，并设独立 GitLab `test:video` job。
+child 超时 300 秒，case 超时 900 秒。根文件系统沿用锁定的 openEuler，
+Image、模块、DTB 和测试程序均来自本次 Linux 源码构建；QEMU/OpenSBI
+沿用统一 CI 新鲜克隆 devel 的规则。QEMU 缺少视频后端时失败，不记 SKIP。
+该 case 不替代 QEMU CI 的两次启动/640 帧、pause/reset 或 socket 故障验收。
+以下历史全量记录不包含本次新增 case；新增入口不代表已取得全量运行 PASS。
 
 ## KMH 多段式 autotest
 

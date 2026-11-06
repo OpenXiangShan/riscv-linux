@@ -19,6 +19,7 @@ boot)
 thp-default) grep -q '\[never\]' /sys/kernel/mm/transparent_hugepage/enabled ;;
 dmabuf-*) exec bash /opt/dmabuf-selftest.sh "${1#dmabuf-}" ;;
 binderfs|binder-ipc) exec bash /opt/binder-selftest.sh "$1" ;;
+video-*) exec bash /opt/video-selftest.sh "$1" ;;
 mm-map-fixed) exec /opt/tests/mm/map_fixed_noreplace ;;
 mm-madv-populate) exec /opt/tests/mm/madv_populate ;;
 mm-mremap) exec /opt/tests/mm/mremap_test -t 16 ;;

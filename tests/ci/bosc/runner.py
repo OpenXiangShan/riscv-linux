@@ -102,8 +102,11 @@ def command(work, directory, case, rootfs):
     disks = []
     if case.get('devices'):
         machine += ',my-virtio-devices=' + case['devices'].replace(',', ',,')
-        for device in case['devices'].split(','):
+        enabled = ['video'] if case.get('video_loopback') else case['devices'].split(',')
+        for device in enabled:
             machine += ',my-virtio-' + device + '=on'
+    if case.get('video_loopback'):
+        machine += ',my-virtio-video-backend=linux-ci-video'
     if case.get('iommu_mode'):
         machine += ',my-virtio-iommu-mode=' + case['iommu_mode'] + ',my-virtio-iommu-devices=' + case.get('iommu_devices', 'blk')
     if case.get('disk'):
@@ -141,6 +144,8 @@ def command(work, directory, case, rootfs):
             '-M', machine, '-accel', accelerator, '-m', memory, '-smp',
             qemu_smp, '-no-reboot',
             '-bios', str(bundle / 'firmware' / case['dt'] / 'fw_jump.bin')]
+    if case.get('video_loopback'):
+        args += ['-object', 'bosc-video-loopback,id=linux-ci-video']
     if case.get('inner') == 'vfio-nvme-s2':
         events = directory / 'iommu-events'
         events.write_text('riscv_iommu_dma\nriscv_iommu_msi\nriscv_iommu_flt\nriscv_iommu_cmd\n')
@@ -189,7 +194,7 @@ def run_case(work, directory, case, rootfs, console, assets=None):
     start = time.monotonic()
     probe = uuid.uuid4().hex
     save_evidence = (case.get('inner') or case.get('autotest') or
-                     'virtio-iommu-s1' in case['tests'] or case['group'] in ('binder', 'dmabuf'))
+                     'virtio-iommu-s1' in case['tests'] or case['group'] in ('binder', 'dmabuf', 'video'))
     sent = False
     pending = ''
     with tempfile.TemporaryDirectory(prefix='linux-ci-qemu-') as temp:
@@ -274,6 +279,11 @@ def run_case(work, directory, case, rootfs, console, assets=None):
                         from guest.dmabuf_check import check
                         for suite in ('heaps', 'udmabuf', 'kernel', 'cpu'):
                             check(suite, (directory / 'evidence' / ('dmabuf-' + suite + '.log')).read_text())
+                    if case['group'] == 'video':
+                        from guest.video_check import check
+                        video = {name: check(name, (directory / 'evidence' / (name + '.log')).read_text())
+                                 for name in case['tests'] if name.startswith('video-')}
+                        write_json(directory / 'video-check.json', video)
                 boot_handoff(text)
                 tests = results(text, nonce, case)
                 if case.get('autotest'):

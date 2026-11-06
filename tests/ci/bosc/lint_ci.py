@@ -49,6 +49,11 @@ def lint():
                 assert case.get('iommu_sys') is False and case.get('iommu_bypass') is True
                 if case.get('soc_mode') == 'multi' and int(case['die_mask'], 0).bit_count() > 1:
                     assert case['pcie_msi'] == 'imsi-rx', 'multi-die AXI strips the IMSIC die ID'
+        if case.get('video_loopback'):
+            assert case['machine'] == 'kmh' and case['cpus'] == 2
+            assert case['group'] == 'video' and case['dt'] == 'kmh-v2-2core-video-abc'
+            assert case['devices'] == 'video,video-tx,video-enc,video-rx'
+            assert case['tests'][2:] == ['video-image', 'video-metadata', 'video-encoder', 'video-abc']
         if case.get('inner'):
             assert case['tier'] == 'full'
     for name in ('images.lock.json', 'dependencies.lock.json'):

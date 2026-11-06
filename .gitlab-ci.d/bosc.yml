@@ -88,6 +88,11 @@ test:binder:
   variables:
     LINUX_CI_GROUP: binder
 
+test:video:
+  extends: .test
+  variables:
+    LINUX_CI_GROUP: video
+
 test:crypto:
   extends: .test
   variables:
@@ -138,6 +143,7 @@ report:
     - "test:mm"
     - "test:dmabuf"
     - "test:binder"
+    - "test:video"
     - "test:crypto"
     - "test:riscv"
     - "test:kvm"

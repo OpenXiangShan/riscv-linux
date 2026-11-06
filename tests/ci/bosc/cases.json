@@ -243,6 +243,20 @@
       "machine": "kmh"
     },
     {
+      "id": "kmh-video-abc-2",
+      "dt": "kmh-v2-2core-video-abc",
+      "cpus": 2,
+      "tests": ["boot", "thp-default", "video-image", "video-metadata", "video-encoder", "video-abc"],
+      "group": "video",
+      "tier": "mr",
+      "machine": "kmh",
+      "devices": "video,video-tx,video-enc,video-rx",
+      "video_loopback": true,
+      "timeout": 900,
+      "child_timeout": 300,
+      "assets": ["rootfs"]
+    },
+    {
       "id": "kmh-autotest-host",
       "dt": "kmh-v2-2core",
       "cpus": 2,

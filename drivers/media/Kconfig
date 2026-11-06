@@ -22,6 +22,8 @@ menuconfig MEDIA_SUPPORT
 
 if MEDIA_SUPPORT
 
+source "drivers/media/virtio/Kconfig"
+
 config MEDIA_SUPPORT_FILTER
 	bool "Filter media drivers"
 	default y if !EXPERT

@@ -69,6 +69,19 @@ def build_tests(work, cases, cross, jobs):
         for target in targets:
             if not (dest / target).is_file():
                 raise ValueError('selftest make succeeded without output: ' + target)
+    if 'video' in groups:
+        dest = out / 'video'
+        dest.mkdir()
+        targets = ['video_abc_image_test', 'video_abc_metadata_test',
+                   'video_v10_encoder_smoke', 'video_abc_loopback']
+        run_logged(['make', '-C', stage / 'tools/testing/selftests/media_tests',
+                    *common, f'OUTPUT={dest}',
+                    'USERCFLAGS=-march=rv64g -mabi=lp64d -O2 -Wall -Wextra -Werror -Wno-unused-parameter',
+                    *[dest / target for target in targets]],
+                   work / 'selftest-logs/video.log', timeout=300)
+        for target in targets:
+            if not (dest / target).is_file():
+                raise ValueError('selftest make succeeded without output: ' + target)
     if 'riscv' in groups:
         subgroups = ['hwprobe']
         if any('riscv-vector' in c['tests'] for c in cases):

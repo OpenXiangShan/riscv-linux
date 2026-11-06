@@ -1,0 +1,9 @@
+config VIDEO_VIRTIO_V10
+	tristate "Experimental virtio-video v10 encoder and BOSC video endpoints"
+	depends on VIRTIO && VIDEO_DEV
+	select VIDEOBUF2_DMA_SG
+	help
+	  Single-stream NV12 to VP8 encoder using the February 2026 v10
+	  virtio-video draft, independent input/output queues and guest-page
+	  resources. Also supports version-1 BOSC capture and transmit endpoints
+	  with local IDs 0xff01/0xff02. This is not a released virtio standard.

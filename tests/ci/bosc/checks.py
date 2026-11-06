@@ -137,6 +137,12 @@ def results(text, nonce, case):
                 row['tap_tests'] = binder_tap(output, name)
             except ValueError as error:
                 row.update(status='FAIL', message=str(error))
+        if name.startswith('video-') and rc == '0':
+            try:
+                from guest.video_check import check
+                row['video'] = check(name, output)
+            except ValueError as error:
+                row.update(status='FAIL', message=str(error))
         rows.append(row)
     if any(r['status'] == 'FAIL' for r in rows):
         raise ProtocolError('; '.join(r['message'] for r in rows if r['status'] == 'FAIL'), rows)

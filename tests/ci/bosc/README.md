@@ -124,8 +124,8 @@ adding these files. Configure a trusted x86-64 Shell Runner with tags x86_64,
 tcg and bosc-ci and provision CROSS_COMPILE and the read-only download/SSH
 credentials through the execution environment.
 
-One build job supplies the verified bundle to twelve functional test jobs:
-boot, mm, binder, dmabuf, crypto, riscv, kvm, genirq, virtio-iommu, native-iommu,
+One build job supplies the verified bundle to thirteen functional test jobs:
+boot, mm, binder, dmabuf, video, crypto, riscv, kvm, genirq, virtio-iommu, native-iommu,
 autotest and pcie. Each job
 runs only selected cases in its group, writes its own JUnit report and fails
 when one of those cases fails. A group with no selected cases reports
@@ -463,3 +463,47 @@ and MSIPTP Off, as required by the IOMMU specification. Both KMH and BOSC VFIO
 host MSI delivery is checked through S1 IMSIC page-table mappings, ordinary
 DMA-write trace and IRQ growth. Flat MSI page-table entries and remap
 trace are required during guest S2 assignment, not during host operation.
+
+## Virtio-video v10
+
+The `video` group runs `kmh-video-abc-2` in MR and full pipelines. It builds
+four static programs from the current `tools/testing/selftests/media_tests`
+sources: image and metadata negative tests, the v10 encoder smoke test, and
+the three-process ABC Binder loopback. `xiangshan.config` enables the v10
+encoder and BOSC source/TX/capture driver with V4L2 and VB2 DMA-SG support.
+
+The case and the five-input ABC package share `kmh-v2-2core-video-abc.dtb`,
+with two CPUs and 16 GiB QEMU RAM. This DT describes 13 GiB of ordinary RAM,
+512 MiB rootfs PMEM and 2 GiB workload PMEM, with the four endpoint roles
+and UART route used by ABC acceptance. The PMEM windows accommodate the
+locked openEuler rootfs and current kernel modules. The fresh QEMU devel
+build must support `bosc-video-loopback` and the video machine
+properties; missing support fails the selected case rather than skipping it.
+No fixed prebuilt Linux Image or video workload replaces current sources.
+
+~~~sh
+python3 tests/ci/bosc/ci.py all --case kmh-video-abc-2 --work-dir /absolute/new/video-ci
+# GitLab Run pipeline: LINUX_CI_ONLY=video
+~~~
+
+The image and metadata tests must emit their complete negative-test markers.
+The encoder smoke must encode 64 frames at each of 320x240 and 640x480,
+including A return before B is queued. The ABC test must validate 320 actual
+RX frames in five ordered scenarios: VP8 at both sizes, YUYV at both sizes,
+and 64 VP8 frames after fault recovery. Require per-plane PSNR >=35 dB,
+exact YUYV data, both Binder FD hops, three independent rotating buffer pools,
+early A return, and all eleven cleanup/backpressure results. Empty, partial,
+duplicate, failed or socket-only output cannot establish PASS.
+
+Each program has a 300-second child timeout; the case timeout is 900 seconds.
+UART results are checked on the host. Synced guest logs are saved from PMEM,
+extracted to `results/kmh-video-abc-2/evidence/video-*.log`, checked again,
+and summarized in `video-check.json`. The normal nonce, boot handoff,
+shell challenge, kernel-fatal and QEMU exit checks also apply. JUnit and the
+final report include the selected video case and fail for missing results.
+
+Media driver/core, video UAPI, media selftest and video DT changes select
+this group plus baseline boots. Unknown/config/CI changes conservatively
+select every MR group. This Linux-owned case performs one 320-frame ABC
+run; it does not claim QEMU-owned two-boot 640-frame acceptance, host QMP
+pause/system reset, socket fixtures, PPM or free-running source drop tests.

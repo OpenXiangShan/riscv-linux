@@ -606,6 +606,138 @@ class Protocol(unittest.TestCase):
 
 
 
+class VideoProtocol(unittest.TestCase):
+    def abc_log(self):
+        from guest.video_check import FAULTS, SCENARIOS, SUITE
+        lines = []
+        for index, (fmt, width, height) in enumerate(SCENARIOS):
+            if index == 4:
+                lines += [f'ABC_FAULT_PASS case={name} {fields}'
+                          for name, fields in FAULTS.items()]
+                lines.append('ABC_FAULT_PASS case=RX-no-buffer TX_backpressure=pass '
+                             'accepted_before_block=6 images=7')
+            if fmt == 'VP8':
+                lines += ['ABC_EARLY_A_PASS B_queued=0 input_DQBUF=done',
+                          'ABC_ENCODER_PASS binder_fd_identity=pass independent_A_B=pass']
+            else:
+                lines.append('ABC_PASSTHROUGH_PASS binder_fd_identity=pass independent_A_B=pass')
+            lines.append('ABC_TX_PASS binder_fd_identity=pass ownership=pass')
+            size = width * height * 2 if fmt == 'YUYV' else width * height * 3 // 2
+            lines += [f'ABC_RX session={index + 1} frame={frame} C={frame % 3} '
+                      f'bytesused={size} pixel=pass' for frame in range(64)]
+            lines.append(f'ABC_LINUX_CASE_PASS format={fmt} width={width} height={height} '
+                         'frames=64 pools=3+3+3 processes=3 binder_hops=2 pixel_id=pass '
+                         'PSNR_Y=40 PSNR_U=40 PSNR_V=40 submitted=64 received=64')
+        lines += ['ABC_RESTART_PASS after=encoder-cancel,RX-unbind,TX-reset,decode-failure',
+                  SUITE, 'VIDEO_CI_PASS video-abc']
+        return '\n'.join(lines) + '\n'
+
+    def test_complete_video_protocol(self):
+        output = {
+            'video-image': 'ABC_IMAGE_UNIT_PASS sizes=2 frames=128 planes=3 negative_checks=pass\n',
+            'video-metadata': 'ABC_METADATA_UNIT_PASS formats=3 resolutions=2 bounds=pass\n',
+            'video-encoder': ''.join(
+                f'V10_LINUX_ENCODER_SMOKE_PASS width={w} height={h} frames=64 pools=3+3 '
+                'bytes=12345 early_a=pass\n' for w, h in ((320, 240), (640, 480))) +
+                'V10_ENCODER_SMOKE_SUITE_PASS note=not-ABC-image-acceptance\n',
+        }
+        output = {name: text + f'VIDEO_CI_PASS {name}\n' for name, text in output.items()}
+        output['video-abc'] = self.abc_log()
+        case = {'id': 'video', 'tests': ['boot', *output]}
+        log = '\nCI_BEGIN n video\nCI_RESULT n boot 0\n'
+        for name, text in output.items():
+            log += text + f'CI_RESULT n {name} 0\n'
+        log += 'CI_END n video 0\n'
+        rows = results(log, 'n', case)
+        self.assertTrue(all(row['status'] == 'PASS' for row in rows))
+        self.assertEqual(rows[-1]['video']['pixel_frames'], 320)
+        for name in output:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                results(log.replace(f'VIDEO_CI_PASS {name}\n', ''), 'n', case)
+        for rc in (1, 4, 124, 137):
+            with self.subTest(rc=rc), self.assertRaises(ValueError):
+                results(log.replace('CI_RESULT n video-abc 0', f'CI_RESULT n video-abc {rc}'),
+                        'n', case)
+
+    def test_rejects_incomplete_video_pixels_and_ownership(self):
+        from guest.video_check import check, SUITE
+        good = self.abc_log()
+        frame = 'ABC_RX session=1 frame=0 C=0 bytesused=115200 pixel=pass\n'
+        faults = 'ABC_FAULT_PASS case=TX-reset RX_error=visible rebind=pass\n'
+        bad_logs = {
+            'only-summary': SUITE + '\nVIDEO_CI_PASS video-abc\n',
+            'missing-frame': good.replace(frame, ''),
+            'duplicate-frame': good.replace(frame, frame * 2),
+            'wrong-frame': good.replace(frame, frame.replace('frame=0 ', 'frame=1 ')),
+            'mixed-session': good.replace(frame, frame.replace('session=1', 'session=9')),
+            'wrong-size': good.replace(frame, frame.replace('115200', '153600')),
+            'pool-range': good.replace(frame, frame.replace('C=0', 'C=3')),
+            'wrong-order': good.replace('format=VP8 width=320 height=240',
+                                       'format=VP8 width=640 height=480', 1),
+            'poor-plane': good.replace('PSNR_U=40', 'PSNR_U=34.9'),
+            'nan-plane': good.replace('PSNR_U=40', 'PSNR_U=nan'),
+            'missing-Binder': good.replace('ABC_TX_PASS binder_fd_identity=pass ownership=pass\n', '', 1),
+            'missing-early-A': good.replace('ABC_EARLY_A_PASS B_queued=0 input_DQBUF=done\n', '', 1),
+            'missing-fault': good.replace(faults, ''),
+            'duplicate-fault': good.replace(faults, faults * 2),
+            'unbounded-queue': good.replace('accepted_before_block=6', 'accepted_before_block=12'),
+            'missing-drain': good.replace('images=7', 'images=6'),
+            'socket-only': 'ABC_LINUX_SUITE_PASS scope=socket-fault-only\nVIDEO_CI_PASS video-abc\n',
+            'late-frame': good + frame,
+            'duplicate-suite': good + SUITE + '\n',
+            'failure-after-pass': good + 'ABC_FAIL operation=late-DMA\n',
+        }
+        for reason, text in bad_logs.items():
+            with self.subTest(reason=reason), self.assertRaises(ValueError):
+                check('video-abc', text)
+
+    def test_video_command_and_repository_dtb(self):
+        from common import SOURCE, catalog
+        from runner import command
+        case = next(case for case in catalog() if case['id'] == 'kmh-video-abc-2')
+        with tempfile.TemporaryDirectory() as tmp:
+            args = command(Path(tmp), Path(tmp), case, Path(tmp) / 'rootfs')
+            machine = args[args.index('-M') + 1]
+            self.assertIn('generated-dtb=off,autotest-dtb=off', machine)
+            self.assertIn('my-virtio-devices=video,,video-tx,,video-enc,,video-rx', machine)
+            self.assertIn('my-virtio-video=on,my-virtio-video-backend=linux-ci-video', machine)
+            self.assertNotIn('my-virtio-video-tx=on', machine)
+            self.assertNotIn('my-virtio-video-rx=on', machine)
+            self.assertEqual(args[args.index('-object') + 1], 'bosc-video-loopback,id=linux-ci-video')
+            helper = NativeIommuCommand()
+            dtb = helper.compile_dt(SOURCE / 'arch/riscv/boot/dts/bosc' / (case['dt'] + '.dts'), tmp)
+            for i, role in enumerate(('source', 'tx', 'encoder', 'loopback-rx')):
+                self.assertEqual(helper.dt_prop(dtb, f'/soc/virtio{i}@{0x310a0000 + i * 4096:x}',
+                                                'bosc,video-endpoint').stdout.strip(), role)
+            for address, size in (('3c0000000', '20000000'), ('3e0000000', '80000000')):
+                expected = f'3 {address[1:]} 0 {size}'
+                for node in (f'/pmem@{address}', f'/reserved-memory/region@{address}'):
+                    self.assertEqual(helper.dt_prop(dtb, node, 'reg', 'x').stdout.strip(), expected)
+            self.assertEqual(helper.dt_prop(dtb, '/memory@80000000', 'reg', 'x').stdout.strip(),
+                             '0 80000000 3 40000000')
+            self.assertNotIn('abc.socket=', helper.dt_prop(dtb, '/chosen', 'bootargs').stdout)
+
+    def test_video_impact_selection(self):
+        from common import catalog
+        for path in ('drivers/media/virtio/virtio_video_transport.c',
+                     'include/uapi/linux/virtio_video.h',
+                     'tools/testing/selftests/media_tests/video_abc_loopback.c',
+                     'arch/riscv/boot/dts/bosc/kmh-v2-2core-video-abc.dts'):
+            with self.subTest(path=path):
+                self.assertEqual(impact([path]), {'boot', 'video'})
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {'CI': 'true'}, clear=True), \
+             patch('selection.changed_paths', return_value=['drivers/media/virtio/virtio_video_v4l2.c']):
+            data = select(Path(tmp), base='base')
+        self.assertEqual(set(data['selected']), {'kmh-boot-1', 'kmh-boot-16',
+                                               'bosc-boot-1', 'bosc-boot-16', 'kmh-video-abc-2'})
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {'CI': 'true', 'LINUX_CI_ONLY': 'video'}, clear=True):
+            data = select(Path(tmp))
+        self.assertEqual(data['selected'], ['kmh-video-abc-2'])
+        self.assertEqual(next(case for case in catalog() if case['id'] == 'kmh-video-abc-2')['tier'], 'mr')
+
+
 class BinderProtocol(unittest.TestCase):
     def tap(self, name):
         from checks import BINDER_TESTS
