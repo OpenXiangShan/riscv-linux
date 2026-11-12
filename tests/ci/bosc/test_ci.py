@@ -237,12 +237,10 @@ class NativeIommuCommand(unittest.TestCase):
                         self.assertEqual(values(path, 'interrupts'), [40, 4])
                     elif node.startswith('iommu@'):
                         self.assertEqual(values(path, 'interrupts'), [70, 4])
-                for name, start, size in (('einj', 0x87000000, 0x3000),
-                                          ('erst', 0x87003000, 0x1000),
-                                          ('error-log', 0x87004000, 0x2000)):
-                    path = f'/reserved-memory/{name}@{start:x}'
-                    self.assertEqual(values(path, 'reg'), [0, start, 0, size])
-                    self.assertTrue(self.dt_has(dtb, path, 'no-map'))
+                reserved = subprocess.check_output(
+                    ['fdtget', '-l', str(dtb), '/reserved-memory'], text=True).splitlines()
+                for node in ('einj@87000000', 'erst@87003000', 'error-log@87004000'):
+                    self.assertNotIn(node, reserved)
                 if source.stem.endswith('-pldm'):
                     self.assertEqual(values('/cpus', 'timebase-frequency'), [100000000])
                     for node in nodes:

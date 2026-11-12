@@ -1224,27 +1224,10 @@
         status = "disabled";
     };
 
-    /* Fixed APEI workspaces shared by every board built on the multi-die SoC. */
     reserved-memory {
         #address-cells = <0x2>;
         #size-cells = <0x2>;
         ranges;
-
-        einj_workspace: einj@87000000 {
-            /* Status clear at 0x87001200 writes through 0x870021ff. */
-            reg = <0x0 0x87000000 0x0 0x3000>;
-            no-map;
-        };
-
-        erst_workspace: erst@87003000 {
-            reg = <0x0 0x87003000 0x0 0x1000>;
-            no-map;
-        };
-
-        error_log_buffer: error-log@87004000 {
-            reg = <0x0 0x87004000 0x0 0x2000>;
-            no-map;
-        };
 
         autotest_trigger: my_reserved_buffer@90000000 {
             compatible = "my,reserved-mem";

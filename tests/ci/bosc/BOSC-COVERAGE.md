@@ -44,8 +44,8 @@ Checks cover:
 - UART0 input32, DMAC input40, and IOMMU summary input70.
 - PLDM profiles advertise 100 MHz timebase and the enabled UART uses
   200 MHz, 12.5 Mbaud and reg-shift2. Static DT checks do not validate timing.
-- EINJ `[0x87000000,0x87003000)`, ERST and error-log no-map reservations,
-  including the entire status clear through `0x870021ff`.
+- EINJ, ERST and error-log workspace reservations are absent after the
+  KMH APEI support is reverted.
 - Both base DTSIs leave the two PMEM devices, their no-map reservations and
   the trigger reservation disabled; the autotest board enables them.
 - Unique suite nonce, ordered test completion, exact topology evidence and
